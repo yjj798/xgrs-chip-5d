@@ -171,7 +171,7 @@ def main() -> int:
     con = sqlite3.connect(DB)
     con.row_factory = sqlite3.Row
     max_date = con.execute("select max(trade_date) from quote_clean").fetchone()[0]
-    pool = {r["code"]: (r["name"] or "", r["board"] or "") for r in con.execute("select code,name,board from pool_quotes where board='主板'")}
+    pool = {r["code"]: (r["name"] or "", r["board"] or "") for r in con.execute("select code,name,board from pool_quotes where board in ('主板','创业板')")}
     last = {}
     code_max = {}
     for r in con.execute(

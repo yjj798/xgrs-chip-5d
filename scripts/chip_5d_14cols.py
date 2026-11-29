@@ -237,7 +237,7 @@ def main():
         if close is None or close > 8.0001:
             continue
         bd = board_by_code.get(code) or names.get(code, ("", ""))[1] or ""
-        if bd != "主板":
+        if bd not in ("主板", "创业板"):
             continue
         nm = (q["name"] or names.get(code, ("", ""))[0] or code)
         if re.search(r"ST", nm, re.I) or q.get("is_st"):
@@ -256,7 +256,7 @@ def main():
         s = present.get(code)
         if s is None or len(s.get("days", [])) < 6:
             stocks.append(dict(
-                code=code, name=nm, board=names.get(code, ("", ""))[1], price=close,
+                code=code, name=nm, board=bd, price=close,
                 concept=pool_concepts.get(code, ""),
                 cap=cap_yi, ma5=ma5, ma20=ma20, dev5=dev5, pos=pos, above20=above20,
                 missing=True, signal="数据不足",
@@ -342,7 +342,7 @@ def main():
 
         # 规则打标已移除
         stocks.append(dict(
-            code=s["code"], name=s["name"], board=s.get("board", ""), price=s["latest_close"],
+            code=s["code"], name=s["name"], board=bd, price=s["latest_close"],
             concept=pool_concepts.get(code, ""),
             cap=cap_yi, ma5=ma5, ma20=ma20, dev5=dev5, pos=pos, above20=above20,
             missing=False, signal=s["latest_signal"],
@@ -355,10 +355,6 @@ def main():
             rows=rows, spark=[x["new_vol"] or 0 for x in rows],
             inflow_pct={}, profit_cum={},
         ))
-
-    offenders = [x["code"] for x in stocks if x.get("board") != "主板"]
-    if offenders:
-        raise SystemExit(f"板块约束失败（应仅主板）：{offenders[:10]}")
 
     # 默认排序：距5日线由远到近（按绝对值）
     stocks.sort(key=lambda x: (-(abs(x["dev5"]) if x["dev5"] is not None else -999), x["code"]))
@@ -380,6 +376,17 @@ def main():
             if all(r.get("profit") is not None for r in tail):
                 x["profit_cum"][str(n)] = round(sum(r["profit"] for r in tail), 2)
 
+    offenders = [x["code"] for x in stocks if x.get("board") not in ("主板", "创业板")]
+    if offenders:
+        raise SystemExit(f"板块约束失败（应仅主板与创业板）：{offenders[:10]}")
+
+    # 6日总计与右侧六个每日单元使用同一口径；任一天缺值则不显示总计。
+    for x in stocks:
+        rows6 = x.get("rows", [])
+        complete = len(rows6) == 6 and all(not r.get("missing") for r in rows6)
+        x["flow_6d_total"] = round(sum(r["flow_share"] for r in rows6), 2) if complete and all(r.get("flow_share") is not None for r in rows6) else None
+        x["profit_6d_total"] = round(sum(r["profit"] for r in rows6), 2) if complete and all(r.get("profit") is not None for r in rows6) else None
+
     concept_panel = build_concept_chart(dates, pool_concepts)
 
     missing_count = sum(1 for x in stocks if x["missing"])
@@ -389,7 +396,8 @@ def main():
                    generated_at=chip.get("generated_at"), stocks=stocks)
     data_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
-    head_dates = "".join(f'<th class="date sortable" data-sort="day{i}" title="点击按当日流入占总筹码比例排序">{d[5:]}<span class="arrow"></span></th>' for i, d in enumerate(dates))
+    head_dates = "".join(f'<th class="date-group" colspan="2">{d[5:]}</th>' for d in dates)
+    day_headers = "".join(f'<th class="day-filter"><button type="button" class="metric-toggle" data-metric="dayflow{i}" aria-expanded="false" aria-label="{d[5:]}流入占比排序与筛选">流入% ▾</button></th><th class="day-filter"><button type="button" class="metric-toggle" data-metric="dayprofit{i}" aria-expanded="false" aria-label="{d[5:]}获利比例排序与筛选">获利% ▾</button></th>' for i, d in enumerate(dates))
 
     html = """<!doctype html>
 <html lang="zh-CN">
@@ -412,7 +420,7 @@ body { margin:0; min-height:100vh; position:relative; padding-bottom:160px; back
 header { padding:14px 22px 10px; border-bottom:1px solid var(--line); display:flex; justify-content:center; align-items:center; }
 h1.brand { margin:0; line-height:0; }
 h1.brand img { display:block; height:56px; width:auto; max-width:min(70vw, 440px); }
-.toolbar { padding:8px 22px; display:flex; gap:7px; align-items:center; flex-wrap:wrap; border-bottom:1px solid var(--line); position:sticky; top:0; background:var(--bg); z-index:40; }
+.toolbar { padding:8px 22px; display:flex; gap:7px; align-items:center; flex-wrap:wrap; border-bottom:1px solid var(--line); background:var(--bg); }
 .concept-panel { margin:10px 22px 0; background:var(--panel); border:1px solid var(--line); border-radius:7px; padding:0 12px; }
 .concept-head { display:flex; gap:10px; align-items:center; padding:10px 0; cursor:pointer; list-style:none; user-select:none; }
 .concept-head::-webkit-details-marker { display:none; }
@@ -447,50 +455,86 @@ input,select { background:#10151d; color:var(--text); border:1px solid var(--lin
 input { width:174px; }
 input:focus,select:focus { border-color:#4b6288; }
 .count { color:var(--weak); font-size:11px; margin-left:auto; white-space:nowrap; }
+.selection-stats { flex-basis:100%; color:var(--muted); font-size:11px; display:flex; flex-wrap:wrap; gap:9px; }
+.selection-stats b { color:var(--text); }
+.selection-stats button { background:#1c2635; color:var(--accent); border:1px solid #4b6288; border-radius:4px; cursor:pointer; font:inherit; }
+thead select.active { border-color:var(--accent); }
+thead .price-sort { cursor:pointer; user-select:none; }
+thead .price-sort:hover, thead .price-sort:focus-visible { color:var(--text); background:#172030; outline:1px solid var(--accent); }
 .pager { display:flex; gap:4px; align-items:center; }
 .pager button { background:#10151d; color:var(--text); border:1px solid var(--line); border-radius:4px; padding:4px 7px; cursor:pointer; font-size:11px; }
 .pager button:hover:not(:disabled) { background:#1a2230; }
 .pager button:disabled { color:#3c4654; cursor:default; }
 .pager button.on { border-color:#4b6288; background:#1c2635; color:var(--accent); }
-.table-wrap { margin:0 22px; overflow:auto; max-height:calc(100vh - 162px); }
-table { border-collapse:separate; border-spacing:0; table-layout:fixed; width:100%; min-width:1432px; }
+.table-wrap { margin:0 22px; overflow-x:auto; overflow-y:visible; max-height:none; }
+table { border-collapse:separate; border-spacing:0; table-layout:fixed; width:100%; min-width:1544px; }
 th,td { border-right:1px solid var(--line); border-bottom:1px solid var(--line); }
-thead th { position:sticky; top:0; z-index:12; background:var(--panel2); color:var(--muted); font-weight:500; font-size:10.5px; padding:6px 5px; }
-thead .row2 th { top:27px; z-index:12; }
+thead th { position:static; background:var(--panel2); color:var(--muted); font-weight:500; font-size:10px; padding:3px 2px; }
+thead .row3 th { position:static; }
+thead select { min-width:0; }
+.sort-head { padding:1px 0; }
+thead th[rowspan="2"] { vertical-align:middle; }
+thead select[data-filter="conc"] { width:90%; max-width:90%; padding:2px 0; font-size:9px; }
+thead .conc { width:108px; }
+thead .date-group { text-align:center; }
+.sort-head { background:none; border:0; color:var(--muted); font:inherit; cursor:pointer; white-space:nowrap; }
+.sort-head.active { color:var(--accent); }
+.day-filter { width:70px; text-align:center; }
+.day-filter select { display:block; width:90%; max-width:90%; margin:2px auto 0; font-size:9px; padding:1px 0; }
 thead .grp { text-align:center; border-bottom:1px solid var(--line); color:var(--text); font-size:11.5px; }
 thead .date { text-align:center; font-size:10.5px; width:115px; }
-thead .stock-h { width:130px; text-align:left; padding-left:9px; }
+thead .stock-h { width:94px; text-align:left; padding-left:3px; }
+.market-toggle { display:block; width:88%; margin-top:3px; padding:3px 2px; background:#1c2635; color:var(--text); border:1px solid #4b6288; border-radius:5px; font:9px/1.2 inherit; cursor:pointer; white-space:nowrap; }
+.market-toggle:hover,.market-toggle:focus-visible { background:#263650; outline:1px solid var(--accent); }
+.market-menu[hidden] { display:none; }
+.market-menu { position:fixed; z-index:100; min-width:104px; padding:4px; background:#172130; border:1px solid #4b6288; border-radius:7px; box-shadow:0 10px 30px #0008; }
+.market-menu button { display:block; width:100%; padding:7px 9px; text-align:left; background:transparent; border:0; border-radius:4px; color:var(--text); font-size:11px; cursor:pointer; }
+.market-menu button:hover,.market-menu button[aria-checked="true"] { background:#263c58; color:var(--accent); }
+.conc-menu { min-width:132px; max-height:min(280px,70vh); overflow-y:auto; }
+.conc .market-toggle { width:96%; text-align:left; overflow:hidden; text-overflow:ellipsis; }
+.metric-toggle { width:100%; padding:4px 1px; background:#1c2635; color:var(--text); border:1px solid #4b6288; border-radius:4px; font-size:9px; cursor:pointer; white-space:nowrap; }
+.metric-toggle:hover,.metric-toggle:focus-visible { background:#263650; outline:1px solid var(--accent); }
+.metric-toggle.active { color:var(--accent); border-color:var(--accent); }
+.metric-menu { min-width:126px; max-height:min(330px,75vh); overflow-y:auto; }
+.facet-toggle { width:96%; padding:5px 1px; background:#1c2635; color:var(--text); border:1px solid #4b6288; border-radius:4px; font-size:10px; cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.facet-toggle:hover,.facet-toggle:focus-visible,.facet-toggle.active { background:#263650; color:var(--accent); border-color:var(--accent); }
+.facet-menu { min-width:132px; max-height:min(340px,75vh); overflow-y:auto; }
+.facet-menu .menu-caption { color:var(--muted); font-size:10px; padding:5px 8px; border-bottom:1px solid var(--line); }
 thead .stat-h { text-align:left; padding-left:7px; }
 thead .sortable { cursor:pointer; user-select:none; }
 thead .sortable:hover { color:var(--text); background:#172030; }
 thead .sortable.active { color:var(--accent); }
+thead select { width:90%; max-width:90%; padding:2px 0; font-size:9px; cursor:pointer; text-overflow:ellipsis; }
+.head-control { display:flex; flex-direction:column; align-items:flex-start; gap:3px; }
+.head-control label { white-space:nowrap; }
+.head-control select { width:100%; max-width:100%; padding:2px 1px; font-size:10px; cursor:pointer; }
 .arrow { display:inline-block; width:9px; margin-left:2px; color:var(--accent); font-size:9px; }
 tbody td { padding:6px 6px; vertical-align:top; }
 tbody tr:hover td { background:#151c27; }
-.stock { position:sticky; left:0; z-index:8; background:var(--panel); width:130px; }
-.stock .nm { font-size:13.5px; font-weight:650; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.stock { position:sticky; left:0; z-index:8; background:var(--panel); width:94px; }
+.stock .nm { font-size:12px; font-weight:650; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .stock .nm a, .stock .cd a { color:inherit; text-decoration:none; }
 .stock .nm a:hover, .stock .cd a:hover { color:var(--accent); }
 .stock .cd { color:var(--weak); font-size:10px; white-space:nowrap; }
-.price { width:82px; }
+.price { width:68px; }
 .price .px { color:var(--gold); font-size:16px; font-weight:650; line-height:1.2; }
-.position { width:84px; }
+.position { width:76px; }
 .position .dev { font-size:13px; font-weight:650; white-space:nowrap; }
 .position .dev.up { color:var(--red); }
 .position .dev.down { color:var(--green); }
 .position .far { color:var(--muted); font-size:9.5px; margin-top:1px; white-space:nowrap; }
-.conc { width:78px; }
+.conc { width:108px; }
 .conc .c90 { font-size:12px; font-weight:600; white-space:nowrap; }
 .conc .trend { font-size:9.5px; white-space:nowrap; margin-top:1px; }
-.winner { width:78px; }
+.winner { width:72px; }
 .winner .v { font-size:13px; font-weight:650; white-space:nowrap; }
 .profit-total { width:82px; }
 .profit-total .p { font-size:12.5px; font-weight:650; color:var(--gold); white-space:nowrap; }
 .inflow { width:82px; }
 .inflow .p { font-size:12.5px; font-weight:650; color:var(--accent); white-space:nowrap; }
-.concept-cell { width:124px; }
+.concept-cell { width:104px; }
 .concept-cell .cc { font-size:10.5px; color:var(--text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.daycell { width:115px; }
+.daycell { width:70px; text-align:center; white-space:nowrap; }
 .daycell .rl { display:flex; justify-content:space-between; gap:5px; white-space:nowrap; font-size:9.5px; color:var(--muted); }
 .daycell .rl b { font-size:12.5px; font-weight:650; font-variant-numeric:tabular-nums; color:var(--text); }
 .daycell .rl b.up { color:var(--red); }
@@ -549,39 +593,35 @@ tbody tr:hover td { background:#151c27; }
 __CONCEPT__
 <div class="toolbar">
   <input id="q" placeholder="搜索代码 / 名称">
-  <select id="win"><option value="all">全部 存量获利</option><option value="50">≥50%</option><option value="60">≥60%</option><option value="70">≥70%</option><option value="80" selected>≥80%</option><option value="90">≥90%</option></select>
-  <select id="streak" title="连续获利=最近N个交易日收盘价连续高于前一日；最多5日"><option value="all">连续获利</option><option value="1" selected>≥1天</option><option value="2">≥2天</option><option value="3">≥3天</option><option value="4">≥4天</option><option value="5">≥5天</option></select>
-  <select id="flow" title="连续流入增多=新进筹码量连续高于前一日；最多5日"><option value="all">连续流入增多</option><option value="1">≥1天</option><option value="2" selected>≥2天</option><option value="3">≥3天</option><option value="4">≥4天</option><option value="5">≥5天</option></select>
-  <select id="dev" title="5日乖离=收盘价/5日均线-1；正值为站上5日线，负值为跌破5日线"><option value="all">5日乖离</option><option value="gt:0">&gt;0%</option><option value="gt:3">&gt;3%</option><option value="gt:5" selected>&gt;5%</option><option value="gt:8">&gt;8%</option><option value="lt:0">&lt;0%</option><option value="lt:-5">&lt;-5%</option><option value="lt:-8">&lt;-8%</option><option value="lt:-10">&lt;-10%</option><option value="lt:-12">&lt;-12%</option><option value="lt:-15">&lt;-15%</option></select>
-  <select id="inflowN" title="选择1—5日累计流入总量排行；不选时不打乱默认顺序"><option value="">流入排行</option><option value="1" selected>1日流入总排行</option><option value="2">2日流入总排行</option><option value="3">3日流入总排行</option><option value="4">4日流入总排行</option><option value="5">5日流入总排行</option></select>
-  <select id="profitN" title="选择1—5日获利总和排行；不选时不打乱默认顺序"><option value="">获利排行</option><option value="1" selected>1日获利总排行</option><option value="2">2日获利总排行</option><option value="3">3日获利总排行</option><option value="4">4日获利总排行</option><option value="5">5日获利总排行</option></select>
   <button id="conceptClear" class="concept-clear" style="display:none">概念：<b id="conceptName"></b> ×</button>
   <div class="pager" id="pagerTop"></div>
   <div class="count" id="count"></div>
+  <div class="selection-stats" id="selectionStats" role="status" aria-live="polite"></div>
 </div>
 <div class="table-wrap">
 <table>
 <thead>
 <tr>
-  <th class="stock-h sortable" data-sort="code" rowspan="2">股票<span class="arrow"></span></th>
-  <th class="stat-h price sortable" data-sort="price" rowspan="2">收盘价<span class="arrow"></span></th>
-  <th class="stat-h position sortable" data-sort="dev_abs" rowspan="2" title="点击按距5日线绝对距离远近排序">距5日线%<span class="arrow"></span></th>
-  <th class="stat-h conc sortable" data-sort="conc" rowspan="2" title="90%筹码集中度，数值越小越集中">集中度<span class="arrow"></span></th>
-  <th class="stat-h winner sortable" data-sort="winner" rowspan="2">存量获利<span class="arrow"></span></th>
-  <th class="stat-h profit-total sortable" data-sort="profit_total" rowspan="2" title="点击按N日每日获利比例累加排序"><span id="profitLabel">获利总和</span><span class="arrow"></span></th>
-  <th class="stat-h inflow sortable" data-sort="inflow" rowspan="2" title="点击按N日累计新进筹码量占流通股本比例排序"><span id="inflowLabel">流入占比</span><span class="arrow"></span></th>
-  <th class="grp" colspan="6">筹码变化（近5日 + 当天）</th>
-  <th class="stat-h concept-cell sortable" data-sort="concept" rowspan="2">概念<span class="arrow"></span></th>
+  <th class="stock-h" rowspan="2"><button type="button" id="marketToggle" class="market-toggle" aria-label="筛选股票市场" aria-expanded="false" aria-controls="marketMenu">全部股票 <span aria-hidden="true">▾</span></button></th>
+  <th class="stat-h price" rowspan="2"><button type="button" class="facet-toggle" data-facet="price" aria-expanded="false" aria-label="股价排序与价格区间">股价 ▾</button></th>
+  <th class="stat-h position" rowspan="2"><button type="button" class="facet-toggle" data-facet="dev_abs" aria-expanded="false" aria-label="距五日线排序与区间">距五日 ▾</button></th>
+  <th class="stat-h conc" rowspan="2"><button type="button" class="facet-toggle" data-facet="conc" aria-expanded="false" aria-label="集中度排序与状态筛选">集中度 ▾</button></th>
+  <th class="stat-h winner" rowspan="2"><button type="button" class="facet-toggle" data-facet="winner" aria-expanded="false" aria-label="存量获利排序与阈值">获利 ▾</button></th>
+  <th class="date-group" colspan="2" title="页面显示的六个交易日逐日相加">合计</th>
+  __HEAD_DATES__
+  <th class="stat-h concept-cell" rowspan="2"><button type="button" class="facet-toggle" data-facet="concept" aria-expanded="false" aria-label="概念排序与单一概念筛选">概念 ▾</button></th>
 </tr>
-<tr class="row2">__HEAD_DATES__</tr>
+<tr class="row3"><th class="day-filter"><button type="button" class="metric-toggle" data-metric="flow_6d" aria-expanded="false" aria-label="六日流入总计排序与筛选">流入Σ ▾</button></th><th class="day-filter"><button type="button" class="metric-toggle" data-metric="profit_6d" aria-expanded="false" aria-label="六日获利比例总和排序与筛选">获利Σ ▾</button></th>__DAY_HEADERS__</tr>
 </thead>
 <tbody id="tbody"></tbody>
 </table>
 </div>
+<div id="marketMenu" class="market-menu" role="menu" aria-label="股票市场" hidden><button type="button" role="menuitemradio" data-market="all" aria-checked="true">全部股票</button><button type="button" role="menuitemradio" data-market="main" aria-checked="false">沪深主板</button><button type="button" role="menuitemradio" data-market="cy" aria-checked="false">创业板</button></div>
+<div id="metricMenu" class="market-menu metric-menu" role="menu" aria-label="排序与阈值筛选" hidden></div>
+<div id="facetMenu" class="market-menu facet-menu" role="menu" aria-label="排序和筛选" hidden></div>
 <div class="footer-pager"><div class="pager" id="pagerBottom"></div></div>
 <footer class="site-footer">
   <div class="meta"><button id="refreshBtn" type="button" title="点击触发一次云端更新；周末/非交易日不更新数据">最新更新</button> · 数据生成：<b id="updatedAt">—</b> · 数据日期：<b id="latestDate">—</b><span id="updateMsg"></span></div>
-  <div class="meta" style="opacity:.72;font-size:11px;margin-top:6px">口径：仅主板 · 非ST · 最新价≤8元 · 流通市值&lt;200亿（市值列=流通市值，单位亿元）｜ 价格与成本线未复权（当前窗口未检出除权）｜ 行情：同花顺/腾讯双源核对</div>
   <div class="meta">更新内容：股价 · 筹码获利 · 概念统计 · 涨停池 · 流入/获利排行</div>
   <div class="copyright">© 2026 乐嘎嘎legaga.top版权所有</div>
 </footer>
@@ -590,7 +630,7 @@ __CONCEPT__
 const DATA = JSON.parse(document.getElementById('payload').textContent);
 const stocks = DATA.stocks;
 const PAGE_SIZE = DATA.page_size;
-const state = { q:'', win:'80', streak:'1', flow:'2', dev:'gt:5', inN:'1', profitN:'1', concept:'', sort:'inflow', dir:-1, page:1 };
+const state = { q:'', win:'80', concept:'', sort:'flow_6d', dir:-1, page:1, ranges:{} };
 const $ = id => document.getElementById(id);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const n0 = n => n == null ? '—' : Number(n).toLocaleString('zh-CN', {maximumFractionDigits:0});
@@ -606,17 +646,11 @@ const conceptHtml = s => s.concept
 
 function dayCell(s, i) {
   const d = s.rows[i];
-  if (d.missing) return `<td class="daycell missing">停牌 / 缺数据</td>`;
-  const flow = d.flow_share;
-  const prevFlow = i > 0 && s.rows[i - 1] && !s.rows[i - 1].missing ? s.rows[i - 1].flow_share : null;
-  const flowCls = flow == null || prevFlow == null ? '' : flow > prevFlow ? 'up' : flow < prevFlow ? 'down' : '';
-  const dtxt = flow == null ? '—' : `${Number(flow).toFixed(1)}%`;
-  const prevProfit = i > 0 && s.rows[i - 1] && !s.rows[i - 1].missing ? s.rows[i - 1].profit : null;
-  const profitCls = d.profit == null || prevProfit == null ? '' : d.profit > prevProfit ? 'up' : d.profit < prevProfit ? 'down' : '';
-  return `<td class="daycell">
-    <div class="rl"><span title="当日新进筹码占总筹码的比例（约等于换手率 × decay）">流入占比</span><b class="${flowCls}" title="较前一交易日：增多红 / 减少绿">${dtxt}</b></div>
-    <div class="rl"><span>获利比例</span><b class="${profitCls}" title="较前一交易日：增多红 / 减少绿">${pct(d.profit)}</b></div>
-  </td>`;
+  if (!d || d.missing) return '<td class="daycell missing">—</td><td class="daycell missing">—</td>';
+  const prev = i > 0 ? s.rows[i - 1] : null;
+  const flowCls = prev && !prev.missing && d.flow_share != null && prev.flow_share != null ? (d.flow_share > prev.flow_share ? 'up' : d.flow_share < prev.flow_share ? 'down' : '') : '';
+  const profitCls = prev && !prev.missing && d.profit != null && prev.profit != null ? (d.profit > prev.profit ? 'up' : d.profit < prev.profit ? 'down' : '') : '';
+  return `<td class="daycell"><b class="${flowCls}" title="当日新进筹码占总筹码的比例">${pct(d.flow_share)}</b></td><td class="daycell"><b class="${profitCls}">${pct(d.profit)}</b></td>`;
 }
 
 function rowHtml(s) {
@@ -627,8 +661,8 @@ function rowHtml(s) {
       <td class="position"><div class="dev">—</div><div class="far">距5日线</div></td>
       <td class="conc"><div class="c90">—</div><div class="trend">—</div></td>
       <td class="winner"><div class="v">—</div></td>
-      <td class="profit-total"><div class="p">—</div></td>
       <td class="inflow"><div class="p">—</div></td>
+      <td class="profit-total"><div class="p">—</div></td>
       ${s.rows.map((_,i) => dayCell(s,i)).join('')}
       <td class="concept-cell">${conceptHtml(s)}</td>
     </tr>`;
@@ -647,8 +681,8 @@ function rowHtml(s) {
     <td class="position"><div class="dev ${devCls}">${devTxt}</div><div class="far">距5日线</div></td>
     <td class="conc"><div class="c90">${pct(s.concentration,2)}</div><div class="trend"><span class="${concTrendCls}">${concTrend}</span> · ${concLabel(s.concentration)}</div></td>
     <td class="winner"><div class="v ${winCls}">${pct(s.winner)}</div></td>
-    <td class="profit-total"><div class="p" title="N日每日获利比例累加（百分比点）">${s.profit_cum[state.profitN || '1'] == null ? '—' : pct(s.profit_cum[state.profitN || '1'],1)}</div></td>
-    <td class="inflow"><div class="p">${s.inflow_pct[state.inN || '1'] == null ? '—' : pct(s.inflow_pct[state.inN || '1'],1)}</div></td>
+    <td class="inflow"><div class="p" title="六日每日流入占比相加，单位：百分点">${pct(s.flow_6d_total)}</div></td>
+    <td class="profit-total"><div class="p" title="六日每日获利比例相加，单位：百分点；不是最终获利概率">${pct(s.profit_6d_total)}</div></td>
     ${s.rows.map((_,i) => dayCell(s,i)).join('')}
     <td class="concept-cell">${conceptHtml(s)}</td>
   </tr>`;
@@ -659,30 +693,17 @@ function inWin(s) {
   if (s.winner == null) return false;
   return s.winner >= Number(state.win);
 }
-function inStreak(s) {
-  if (state.streak === 'all') return true;
-  return !s.missing && (s.consec_profit || 0) >= Number(state.streak);
-}
-function inFlow(s) {
-  if (state.flow === 'all') return true;
-  return !s.missing && (s.consec_inflow || 0) >= Number(state.flow);
-}
-function inDev(s) {
-  if (state.dev === 'all') return true;
-  if (s.dev5 == null) return false;
-  const parts = state.dev.split(':');
-  if (parts.length !== 2) return s.dev5 > Number(state.dev);
-  const t = Number(parts[1]);
-  return parts[0] === 'lt' ? s.dev5 < t : s.dev5 > t;
-}
 function sortVal(s, key) {
   if (s.missing) return null;
-  if (key.startsWith('day')) {
-    const i = Number(key.slice(3));
+  if (key.startsWith('dayflow') || key.startsWith('dayprofit')) {
+    const flow = key.startsWith('dayflow');
+    const i = Number(key.match(/[0-9]+$/)?.[0]);
     const r = s.rows[i];
-    return r && !r.missing ? r.flow_share : null;
+    return r && !r.missing ? (flow ? r.flow_share : r.profit) : null;
   }
   switch (key) {
+    case 'flow_6d': return s.flow_6d_total;
+    case 'profit_6d': return s.profit_6d_total;
     case 'code': return s.code;
     case 'price': return s.price;
     case 'dev_abs': return s.dev5 == null ? null : Math.abs(s.dev5);
@@ -707,11 +728,36 @@ function cmpSort(a, b) {
   if (c === 0) c = a.code.localeCompare(b.code);
   return c * state.dir;
 }
+function inRange(value, selected) {
+  if (selected === 'all') return true;
+  if (value == null || !Number.isFinite(Number(value))) return false;
+  if (selected.startsWith('gt:')) return Number(value) > Number(selected.slice(3));
+  const [lo,hi] = selected.split(':');
+  return value >= Number(lo) && (hi === 'inf' || value < Number(hi) || (hi === '100' && value === 100));
+}
 function filtered() {
   let arr = stocks.filter(s => {
     if (!inWin(s)) return false;
-    if (!inStreak(s) || !inFlow(s)) return false;
-    if (!inDev(s)) return false;
+    if (!inRange(s.flow_6d_total, state.ranges.flow_6d || 'all')) return false;
+    if (!inRange(s.profit_6d_total, state.ranges.profit_6d || 'all')) return false;
+    if (!inRange(s.price, state.ranges.price || 'all')) return false;
+    if (!inRange(s.dev5, state.ranges.dev || 'all')) return false;
+    if (state.ranges.conc && state.ranges.conc !== 'all') {
+      if (s.concentration == null || s.conc_narrow == null) return false;
+      const [trend, degree] = state.ranges.conc.split(':');
+      if ((trend === 'narrow') !== s.conc_narrow) return false;
+      const actual = s.concentration < 10 ? 'high' : s.concentration < 15 ? 'mid' : 'wide';
+      if (degree !== actual) return false;
+    }
+    const market = state.ranges.market || 'all';
+    if (market !== 'all' && market !== (s.board === '创业板' ? 'cy' : 'main')) return false;
+    if (state.ranges.concept && state.ranges.concept !== s.concept) return false;
+    for (const [key,range] of Object.entries(state.ranges)) {
+      if (!key.startsWith('day') || range === 'all') continue;
+      const i = Number(key.match(/[0-9]+$/)?.[0]);
+      const r = s.rows[i];
+      if (!r || r.missing || !inRange(key.startsWith('dayprofit') ? r.profit : r.flow_share,range)) return false;
+    }
     if (state.concept && (s.concept || '') !== state.concept) return false;
     if (state.q) {
       const q = state.q.toLowerCase();
@@ -747,76 +793,149 @@ function bindPager(el, totalPages) {
 function defaultDir(key) {
   return ['code','price','conc','winner','concept'].includes(key) ? 1 : -1;
 }
+function chooseSort(key, dir) {
+  state.sort = key;
+  state.dir = dir;
+  state.page = 1;
+  render();
+}
 function updateSortIndicators() {
-  document.querySelectorAll('th.sortable').forEach(th => {
-    const active = th.dataset.sort === state.sort;
-    th.classList.toggle('active', active);
-    const arrow = th.querySelector('.arrow');
-    if (arrow) arrow.textContent = active ? (state.dir > 0 ? '▲' : '▼') : '';
+  document.querySelectorAll('.sort-head').forEach(el => el.classList.toggle('active', el.dataset.sort === state.sort));
+  document.querySelectorAll('.metric-toggle').forEach(el => { el.classList.toggle('active', el.dataset.metric === state.sort || !!state.ranges[el.dataset.metric] && state.ranges[el.dataset.metric] !== 'all'); el.title = `${el.getAttribute('aria-label')}；当前阈值：${state.ranges[el.dataset.metric] || '全部'}`; });
+  document.querySelectorAll('.facet-toggle').forEach(el => { const k=el.dataset.facet; const f=k==='winner'?state.win:state.ranges[k==='dev_abs'?'dev':k]; el.classList.toggle('active', state.sort===k || !!f && f!=='all'); });
+  document.querySelectorAll('thead select').forEach(el => {
+    el.classList.toggle('active', el.dataset.key === state.sort ||
+      (el.id === 'win' && state.sort === 'winner') ||
+      false);
   });
 }
+function metric(arr, key) {
+  const values = arr.map(x => key(x)).filter(x => Number.isFinite(x)).sort((a,b) => a-b);
+  if (!values.length) return '—';
+  const mid = Math.floor(values.length / 2);
+  return (values.length % 2 ? values[mid] : (values[mid-1]+values[mid])/2).toFixed(1) + '%';
+}
 function render() {
+  state.concept = state.ranges.concept || '';
   const arr = filtered();
+  document.querySelectorAll("thead select").forEach(el => { el.title = el.selectedOptions[0]?.textContent || ""; });
   const totalPages = Math.max(1, Math.ceil(arr.length / PAGE_SIZE));
   if (state.page > totalPages) state.page = totalPages;
   const start = (state.page - 1) * PAGE_SIZE;
   const pageRows = arr.slice(start, start + PAGE_SIZE);
   $('count').textContent = `${arr.length} 只 · 第 ${state.page}/${totalPages} 页 · ${arr.length ? start+1 : 0}-${Math.min(start+PAGE_SIZE, arr.length)}`;
+  const active = [['win','获利']].filter(([id]) => state[id] !== 'all');
+  $('selectionStats').innerHTML = `<span>筛选结果 <b>${arr.length}/${stocks.length}</b> 只（全结果，非本页）</span><span>集中度中位数 <b>${metric(arr,s=>s.concentration)}</b></span><span>存量获利中位数 <b>${metric(arr,s=>s.winner)}</b></span><span>距5日线中位数 <b>${metric(arr,s=>s.dev5)}</b></span><span>排序：<b>${esc(({flow_6d:'6日流入占比总计',profit_6d:'6日获利比例总和',inflow:'流入占比',profit_total:'获利总和',conc:'集中度',winner:'存量获利',dev_abs:'距5日线绝对距离',price:'收盘价',code:'股票代码',concept:'概念'})[state.sort] || (state.sort.startsWith('day') ? `${DATA.dates[Number(state.sort.match(/[0-9]+$/)?.[0] || 0)]?.slice(5) || ''}${state.sort.startsWith('dayprofit')?'获利比例':'流入占比'}` : '未排序'))} ${state.sort==='none'?'':state.dir===1?'↑':'↓'}</b></span>`;
+  active.forEach(([id,label]) => { const b=document.createElement('button'); b.type='button'; b.textContent=`${label} ${state[id]}% ×`; b.onclick=()=>{state[id]='all';state.page=1;render()};$('selectionStats').append(b); });
   $('conceptClear').style.display = state.concept ? '' : 'none';
   $('conceptName').textContent = state.concept;
   document.querySelectorAll('.concept-link').forEach(el => el.classList.toggle('on', el.dataset.concept === state.concept));
   bindPager($('pagerTop'), totalPages);
   bindPager($('pagerBottom'), totalPages);
-  $('tbody').innerHTML = pageRows.length ? pageRows.map(rowHtml).join('') : '<tr><td colspan="14" class="empty">没有符合条件的结果</td></tr>';
-  $('inflowLabel').textContent = state.inN ? `${state.inN}日流入占比` : '流入占比';
-  $('profitLabel').textContent = state.profitN ? `${state.profitN}日获利总和` : '获利总和';
+  $('tbody').innerHTML = pageRows.length ? pageRows.map(rowHtml).join('') : '<tr><td colspan="20" class="empty">没有符合条件的结果</td></tr>';
   updateSortIndicators();
 }
-['q','win','streak','flow','dev'].forEach(id => {
-  $(id).addEventListener(id === 'q' ? 'input' : 'change', e => {
-    state[id] = e.target.value.trim ? e.target.value.trim() : e.target.value;
-    state.page = 1;
-    render();
-  });
-});
-$('inflowN').addEventListener('change', e => {
-  state.inN = e.target.value;
-  if (state.inN) { state.sort = 'inflow'; state.dir = -1; }
-  else if (state.sort === 'inflow') { state.sort = state.profitN ? 'profit_total' : 'none'; state.dir = state.profitN ? -1 : 1; }
+$('q').addEventListener('input', e => {
+  state.q = e.target.value.trim();
   state.page = 1;
   render();
 });
-$('profitN').addEventListener('change', e => {
-  state.profitN = e.target.value;
-  if (state.profitN) { state.sort = 'profit_total'; state.dir = -1; }
-  else if (state.sort === 'profit_total') { state.sort = state.inN ? 'inflow' : 'none'; state.dir = state.inN ? -1 : 1; }
-  state.page = 1;
-  render();
+document.querySelectorAll('.sort-head').forEach(el => {
+  el.addEventListener('click', () => chooseSort(el.dataset.sort, state.sort === el.dataset.sort && state.dir === -1 ? 1 : -1));
 });
-document.querySelectorAll('th.sortable').forEach(th => {
-  th.addEventListener('click', () => {
-    const key = th.dataset.sort;
-    if (key === 'inflow' && !state.inN) { state.inN = '1'; $('inflowN').value = '1'; }
-    if (key === 'profit_total' && !state.profitN) { state.profitN = '1'; $('profitN').value = '1'; }
-    if (state.sort === key) state.dir = -state.dir;
-    else {
-      state.sort = key;
-      state.dir = defaultDir(key);
-    }
-    state.page = 1;
-    render();
-  });
+document.querySelectorAll('select[data-filter]').forEach(el => {
+  el.addEventListener('change', () => { state.ranges[el.dataset.filter] = el.value; state.page = 1; render(); });
 });
+const marketToggle = $('marketToggle');
+const marketMenu = $('marketMenu');
+function closeMarketMenu() { marketMenu.hidden = true; marketToggle.setAttribute('aria-expanded','false'); }
+function openMarketMenu() {
+  const box = marketToggle.getBoundingClientRect();
+  marketMenu.style.left = `${Math.max(4, Math.min(box.left, innerWidth - 112))}px`;
+  marketMenu.style.top = `${Math.min(box.bottom + 4, innerHeight - 120)}px`;
+  marketMenu.hidden = false; marketToggle.setAttribute('aria-expanded','true');
+}
+marketToggle.addEventListener('click', e => { e.stopPropagation(); closeMetricMenu(); closeFacetMenu(); marketMenu.hidden ? openMarketMenu() : closeMarketMenu(); });
+marketMenu.querySelectorAll('[data-market]').forEach(b => b.addEventListener('click', () => {
+  state.ranges.market = b.dataset.market; state.page = 1;
+  marketToggle.firstChild.textContent = b.textContent + ' ';
+  marketMenu.querySelectorAll('[data-market]').forEach(x => x.setAttribute('aria-checked', String(x === b)));
+  closeMarketMenu(); render();
+}));
+document.addEventListener('click', e => { if (!marketMenu.hidden && !marketMenu.contains(e.target)) closeMarketMenu(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !marketMenu.hidden) { closeMarketMenu(); marketToggle.focus(); } });
+const metricMenu = $('metricMenu');
+let activeMetric = null;
+function closeMetricMenu() { metricMenu.hidden = true; if (activeMetric) activeMetric.setAttribute('aria-expanded','false'); activeMetric = null; }
+document.querySelectorAll('.metric-toggle').forEach(btn => btn.addEventListener('click', e => {
+  e.stopPropagation();
+  if (activeMetric === btn && !metricMenu.hidden) { closeMetricMenu(); return; }
+  closeMarketMenu(); closeFacetMenu(); closeMetricMenu();
+  activeMetric = btn;
+  const key = btn.dataset.metric, range = state.ranges[key] || 'all';
+  const title = key.includes('profit') ? '获利比例' : '流入占比';
+  metricMenu.innerHTML = `<div class="metric-caption">${title} · ${range === 'all' ? '全部' : range.replace('gt:', '>') + '%'} · ${state.sort === key ? (state.dir === 1 ? '升序' : '降序') : '未排序'}</div>` +
+    `<button type="button" data-action="asc">↑ 从低到高</button><button type="button" data-action="desc">↓ 从高到低</button>` +
+    `<button type="button" data-action="all">全部（清除此列筛选）</button>` +
+    [0,5,10,15,20,25,30].map(n => `<button type="button" data-action="gt:${n}">&gt;${n}%${range === `gt:${n}` ? ' ✓' : ''}</button>`).join('');
+  const box = btn.getBoundingClientRect();
+  metricMenu.style.left = `${Math.max(4, Math.min(box.left, innerWidth - 134))}px`;
+  metricMenu.style.top = `${Math.max(4, Math.min(box.bottom + 3, innerHeight - 338))}px`;
+  metricMenu.hidden = false; btn.setAttribute('aria-expanded','true');
+}));
+metricMenu.addEventListener('click', e => {
+  const item = e.target.closest('[data-action]'); if (!item || !activeMetric) return;
+  const key = activeMetric.dataset.metric, action = item.dataset.action;
+  if (action === 'asc' || action === 'desc') { closeMetricMenu(); chooseSort(key, action === 'asc' ? 1 : -1); }
+  else { state.ranges[key] = action; state.page = 1; closeMetricMenu(); render(); }
+});
+document.addEventListener('click', e => { if (!metricMenu.hidden && !metricMenu.contains(e.target) && !e.target.closest('.metric-toggle')) closeMetricMenu(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !metricMenu.hidden) { const target=activeMetric; closeMetricMenu(); target?.focus(); } });
+const facetMenu = $('facetMenu');
+let activeFacet = null;
+function closeFacetMenu() { facetMenu.hidden=true; if (activeFacet) activeFacet.setAttribute('aria-expanded','false'); activeFacet=null; }
+const facetOptions = {
+ price: [['all','全部价格'], ...Array.from({length:8},(_,i)=>[`${i}:${i+1}`,`${i}–${i+1}元`])],
+ dev_abs: [['all','全部距离'],['-5:5','±5%'],['-10:10','±10%'],['-20:20','±20%'],['-30:30','±30%'],['-inf:-10','低于-10%'],['10:inf','高于+10%']],
+ winner: [['all','全部获利'], ...[50,60,70,80,90].map(n=>[String(n),`≥${n}%`])],
+ conc: [['all','全部状态'],['narrow:high','收窄·高度集中'],['narrow:mid','收窄·较集中'],['narrow:wide','收窄·分散'],['wide:high','发散·高度集中'],['wide:mid','发散·较集中'],['wide:wide','发散·分散']]
+};
+document.querySelectorAll('.facet-toggle').forEach(btn=>btn.addEventListener('click',e=>{
+ e.stopPropagation(); if(activeFacet===btn && !facetMenu.hidden){closeFacetMenu();return;}
+ closeMarketMenu();closeMetricMenu();closeFacetMenu(); activeFacet=btn;
+ const key=btn.dataset.facet, filterKey=key==='dev_abs'?'dev':key;
+ const current=key==='winner'?state.win:state.ranges[filterKey] || (key==='concept'?'':'all');
+ const opts=key==='concept'?[['','全部概念'],...Array.from(new Set(stocks.map(s=>s.concept).filter(Boolean))).sort().map(x=>[x,x])]:facetOptions[key];
+ facetMenu.replaceChildren();
+ const caption=document.createElement('div');caption.className='menu-caption';caption.textContent=`${btn.textContent.replace('▾','').trim()} · ${key==='concept'?'选择单一概念':(opts.find(o=>o[0]===current)?.[1]||'全部')}`;facetMenu.append(caption);
+ for(const [action,text] of [['asc','↑ 从低到高'],['desc','↓ 从高到低']]) {const b=document.createElement('button');b.type='button';b.dataset.sort=action;b.textContent=text;facetMenu.append(b);}
+ for(const [value,text] of opts){const b=document.createElement('button');b.type='button';b.dataset.filterValue=value;b.textContent=text+(value===current?' ✓':'');facetMenu.append(b);}
+ const box=btn.getBoundingClientRect();facetMenu.style.left=`${Math.max(4,Math.min(box.left,innerWidth-146))}px`;facetMenu.style.top=`${Math.max(4,Math.min(box.bottom+3,innerHeight-346))}px`;facetMenu.hidden=false;btn.setAttribute('aria-expanded','true');
+}));
+facetMenu.addEventListener('click',e=>{
+ const b=e.target.closest('button');if(!b||!activeFacet)return;
+ const key=activeFacet.dataset.facet, filterKey=key==='dev_abs'?'dev':key;
+ if(b.dataset.sort){const dir=b.dataset.sort==='asc'?1:-1;closeFacetMenu();chooseSort(key,dir);return;}
+ if(!('filterValue' in b.dataset))return;
+ const value=b.dataset.filterValue;
+ if(key==='winner')state.win=value;else state.ranges[filterKey]=value;
+ if(key==='concept') state.concept=value;
+ state.page=1;closeFacetMenu();render();
+});
+document.addEventListener('click',e=>{if(!facetMenu.hidden&&!facetMenu.contains(e.target)&&!e.target.closest('.facet-toggle'))closeFacetMenu();});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!facetMenu.hidden){const b=activeFacet;closeFacetMenu();b?.focus();}});
 document.addEventListener('click', e => {
   const link = e.target.closest('.concept-link');
   if (!link) return;
   const c = link.dataset.concept || '';
   state.concept = state.concept === c ? '' : c;
+  state.ranges.concept = state.concept;
   state.page = 1;
   render();
 });
 $('conceptClear').addEventListener('click', () => {
   state.concept = '';
+  state.ranges.concept = '';
   state.page = 1;
   render();
 });
@@ -895,15 +1014,10 @@ async function startUpdate() {
   refreshBtn.disabled = true;
   setUpdateMsg('正在请求云端更新全部数据…');
   const beforeEtag = await pageEtag();
-  let updKey = GATE_SECRET;
-  if (!updKey) {
-    updKey = (prompt('请输入更新口令（与页面密码相同）') || '').trim();
-    if (!updKey) { setUpdateMsg('已取消更新'); refreshBtn.disabled = false; return; }
-  }
   try {
     const r = await fetch(`${UPDATE_API}/update`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Update-Key': updKey },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ mode: 'close' })
     });
     let res = {};
@@ -927,11 +1041,8 @@ async function startUpdate() {
   }
 }
 refreshBtn.addEventListener('click', startUpdate);
-let GATE_SECRET = '';
 (() => {
-  const SALT = 'xgrs-chip5d-salt-2f7c9a';
-  const ITER = 150000;
-  const HASH = 'c57fdf3df9f42e3f093b562241833f09970c8bed6d44eb6527703cd231d9995c';
+  const HASH = 'b74369740a48edd315d66684cd22a301beb95d778f4bbf01ba6da5ab216d2238';
   const KEY = 'chip5d_ok';
   const gate = document.getElementById('gate');
   const pwd = document.getElementById('gatePwd');
@@ -944,11 +1055,8 @@ let GATE_SECRET = '';
   };
   async function digest(s) {
     if (!window.crypto?.subtle) throw new Error('当前浏览器不支持安全校验，请用 https 打开');
-    const enc = new TextEncoder();
-    const key = await crypto.subtle.importKey('raw', enc.encode(s), 'PBKDF2', false, ['deriveBits']);
-    const bits = await crypto.subtle.deriveBits(
-      { name: 'PBKDF2', salt: enc.encode(SALT), iterations: ITER, hash: 'SHA-256' }, key, 256);
-    return Array.from(new Uint8Array(bits)).map(b => b.toString(16).padStart(2, '0')).join('');
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
+    return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
   }
   async function check() {
     err.textContent = '';
@@ -957,7 +1065,6 @@ let GATE_SECRET = '';
     try {
       const h = await digest(v);
       if (h === HASH) {
-        GATE_SECRET = v;
         try { sessionStorage.setItem(KEY, '1'); } catch (e) {}
         hide();
       } else {
@@ -980,8 +1087,13 @@ render();
 </body>
 </html>"""
 
-    html = (html.replace("__HEAD_DATES__", head_dates)
+    price_options = "".join(f'<option value="{n}:{n+1}">{n}–{n+1}元</option>' for n in range(0, 8))
+    concept_options = "".join(f'<option value="{__import__('html').escape(c, quote=True)}">{__import__('html').escape(c)}</option>' for c in sorted({x['concept'] for x in stocks if x['concept']}))
+    html = (html.replace("__PRICE_OPTIONS__", price_options)
+            .replace("__CONCEPT_OPTIONS__", concept_options)
+            .replace("__HEAD_DATES__", head_dates)
             .replace("__CONCEPT__", concept_panel)
+            .replace("__DAY_HEADERS__", day_headers)
             .replace("__DATA__", data_json))
     OUT.write_text(html, encoding="utf-8")
     print(f"OK stocks={len(stocks)} pages={(len(stocks)+PAGE_SIZE-1)//PAGE_SIZE} out={OUT} size={OUT.stat().st_size/1024/1024:.2f}MB")
