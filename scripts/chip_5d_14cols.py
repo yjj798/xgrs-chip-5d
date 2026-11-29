@@ -877,7 +877,7 @@ document.querySelectorAll('.metric-toggle').forEach(btn => btn.addEventListener(
   metricMenu.innerHTML = `<div class="metric-caption">${title} · ${range === 'all' ? '全部' : range.replace('gt:', '>') + '%'} · ${state.sort === key ? (state.dir === 1 ? '升序' : '降序') : '未排序'}</div>` +
     `<button type="button" data-action="asc">↑ 从低到高</button><button type="button" data-action="desc">↓ 从高到低</button>` +
     `<button type="button" data-action="all">全部（清除此列筛选）</button>` +
-    [0,5,10,15,20,25,30].map(n => `<button type="button" data-action="gt:${n}">&gt;${n}%${range === `gt:${n}` ? ' ✓' : ''}</button>`).join('');
+    (key.startsWith('dayprofit') ? [10,20,30,40,50,60,70,80,90] : [0,5,10,15,20,25,30]).map(n => `<button type="button" data-action="gt:${n}">&gt;${n}%${range === `gt:${n}` ? ' ✓' : ''}</button>`).join('');
   const box = btn.getBoundingClientRect();
   metricMenu.style.left = `${Math.max(4, Math.min(box.left, innerWidth - 134))}px`;
   metricMenu.style.top = `${Math.max(4, Math.min(box.bottom + 3, innerHeight - 338))}px`;
