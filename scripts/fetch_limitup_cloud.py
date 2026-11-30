@@ -71,7 +71,7 @@ def main() -> int:
         code = str(r.get("code") or "").strip()
         if not code:
             continue
-        reason = str(r.get("reason_type_raw") or "").strip()
+        reason = str(r.get("reason_type") or r.get("reason_type_raw") or "").strip()
         tags = [t.strip() for t in reason.split("+") if t.strip()]
         stocks.append({
             "code": code,
@@ -86,6 +86,12 @@ def main() -> int:
             "change_rate": r.get("change_rate"),
             "turnover_rate": r.get("turnover_rate"),
             "currency_value": r.get("currency_value"),
+            "first_limit_up_time": r.get("first_limit_up_time"),
+            "last_limit_up_time": r.get("last_limit_up_time"),
+            "limit_up_type": r.get("limit_up_type"),
+            "open_num": r.get("open_num"),
+            "order_amount": r.get("order_amount"),
+            "limit_up_suc_rate": r.get("limit_up_suc_rate"),
         })
 
     out = OUT_ROOT / f"{date[:4]}-{date[4:6]}-{date[6:]}" / f"01_stocks_raw_{date[:4]}-{date[4:6]}-{date[6:]}.json"

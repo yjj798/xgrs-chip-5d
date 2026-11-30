@@ -21,10 +21,118 @@ DATA_ROOT = Path(os.environ.get("DATA_ROOT", str(BASE / "data")))
 OUT = Path(os.environ.get("OUT_HTML", str(BASE / "reports" / "五日筹码_表头排序_6日_50只一页.html")))
 PAGE_SIZE = 50
 WARN_CAP = 20.0
-EVENT_WORDS = (
-    "回购", "业绩", "三季报", "中报", "年报", "股权激励", "协议转让", "在手订单",
-    "中标", "涨价", "增持", "减持", "分红", "定增", "可转债", "要约收购", "控制权变更",
+# ===== 概念归并词表（2026-12-01）=====
+# 规则从上到下按优先级匹配，标签命中任一关键词即归入该桶；新词只需补关键词，不用改统计代码。
+# 依据：data/ 下 21 个交易日 2765 条涨停记录、10417 次标签、2184 个唯一标签（1131 个只出现 1 次）。
+THEME_RULES = (
+    ("华为链", ("华为", "鸿蒙", "昇腾", "鲲鹏")),
+    ("机器人", ("机器人", "减速器", "灵巧手", "机器视觉", "人形", "具身智能", "物理AI",
+               "电子皮肤", "关节模组", "传感器", "柔性传感")),
+    ("半导体", ("芯片", "半导体", "封装", "光刻", "集成电路", "晶圆", "存储", "IGBT",
+               "SiC", "电子化学品", "HDI", "磷化铟", "陶瓷纤维")),
+    ("光模块CPO", ("CPO", "共封装光学", "光模块", "光通信")),
+    ("算力服务器", ("算力", "AIDC", "东数西算", "液冷", "服务器", "数据中心", "超算", "PCB",
+                   "智算", "连接器")),
+    ("智驾", ("无人驾驶", "自动驾驶", "智能驾驶", "车路协同", "毫米波雷达", "车联网", "激光雷达")),
+    ("新能源车", ("新能源汽车", "比亚迪", "特斯拉", "宁德时代", "智能座舱", "汽车零部件",
+                 "汽车电子", "整车", "充电桩", "快充", "换电", "轻量化")),
+    ("储能电池", ("储能", "电池", "锂", "氢能", "燃料电池")),
+    ("电力设备", ("光伏", "绿电", "绿色电力", "风电", "电网", "虚拟电厂", "核电", "电力",
+                 "特高压", "输电")),
+    ("商业航天", ("商业航天", "航天", "卫星")),
+    ("低空经济", ("低空", "无人机", "eVTOL", "飞行汽车")),
+    ("消费电子", ("消费电子", "智能穿戴", "AI眼镜", "耳机", "苹果概念", "小米概念", "面板",
+                 "OLED", "MiniLED", "折叠屏", "果链", "AI PC", "虚拟现实", "LED", "玻璃基板")),
+    ("数字基建信创", ("数字经济", "数据要素", "数据资产", "工业互联网", "物联网", "云计算",
+                     "信创", "网络安全", "数据安全", "区块链", "元宇宙", "数字孪生",
+                     "智慧城市", "智慧政务", "国资云")),
+    ("通信", ("5G", "6G", "通信", "基站", "光纤")),
+    ("军工", ("军工", "军民融合", "国防", "航空发动机", "航母", "船舶", "海工")),
+    ("高端制造", ("高端装备", "工业母机", "机床", "机械", "工程机械", "仪器", "自动化", "装备")),
+    ("建筑建材", ("建筑", "建材", "水泥", "装修", "工程", "交运", "港口", "航运", "物流", "高速")),
+    ("医药", ("创新药", "医药", "医疗器械", "脑机接口", "疫苗", "CXO", "中药", "减肥药", "流感",
+             "医疗服务", "中成药", "体外诊断")),
+    ("消费", ("零售", "跨境电商", "家电", "智能家居", "养老", "食品", "白酒", "旅游", "免税",
+             "纺织", "服装", "养殖", "水产", "生猪", "饲料", "农业", "种业", "预制菜", "海参",
+             "大健康", "大消费", "老窖")),
+    ("金融", ("券商", "互联网金融", "金融科技", "银行", "保险", "支付")),
+    ("资源周期", ("有色", "稀土", "煤炭", "钢铁", "化工", "天然气", "石油", "黄金", "铜", "铝",
+                 "磷矿", "锂矿", "甲醇", "化学", "化肥", "农药", "材料", "民爆")),
+    ("传媒游戏", ("游戏", "传媒", "影视", "短剧", "漫剧", "出版", "IP运营", "AI玩具", "营销",
+                 "影游")),
+    ("AI应用", ("人工智能", "AI应用", "大模型", "DeepSeek", "AIGC", "生成式", "端侧AI",
+                "AI手机", "多模态", "智能体")),
 )
+
+# 属性标签：说的是"这只票是什么"，不是"资金在炒什么"，一律不进风口统计
+ATTRIBUTE_KEYWORDS = (
+    "专精特新", "融资融券", "次新", "新股", "摘帽", "股权转让", "并购重组", "重组",
+    "国企改革", "央企", "国资", "混改", "一带一路", "西部大开发", "粤港澳", "海峡两岸",
+    "京津冀", "长三角", "自贸区", "乡村振兴", "共同富裕", "新型城镇化", "创投", "高送转",
+    "人民币贬值", "参股", "破净", "低价股", "壳资源", "举牌", "标普", "富时", "MSCI",
+    "中字头", "地方国资", "国企", "字辈", "谐音", "东方系", "超跌",
+)
+
+# 事件标签：业绩/资本运作，单列，不参与风口排名
+EVENT_KEYWORDS = (
+    "三季报", "中报", "年报", "一季报", "业绩", "预增", "预盈", "扭亏", "减亏", "高增",
+    "增亏", "回购", "定增", "增持", "减持", "中标", "涨价", "分红", "股权激励",
+    "协议转让", "在手订单", "要约收购", "控制权变更", "挂牌", "签署", "合同",
+    "换届", "风险警示", "撤销", "复牌", "实控人", "变更",
+)
+
+_THEME_RANK = {name: i for i, (name, _) in enumerate(THEME_RULES)}
+
+
+def _kw_hit(text: str, kw: str) -> bool:
+    """中文按子串匹配；纯 ASCII 关键词忽略大小写；ST 只在开头算。"""
+    if kw == "ST":
+        return text.upper().startswith("ST")
+    if all(ord(c) < 128 for c in kw):
+        return kw.upper() in text.upper()
+    return kw in text
+
+
+def classify_label(raw):
+    """单条标签 -> (桶名, 类型)；类型 theme / attr / event / None。"""
+    t = str(raw or "").strip()
+    if not t:
+        return (None, None)
+    for name, kws in THEME_RULES:
+        for kw in kws:
+            if _kw_hit(t, kw):
+                return (name, "theme")
+    for kw in ATTRIBUTE_KEYWORDS:
+        if _kw_hit(t, kw):
+            return (None, "attr")
+    for kw in EVENT_KEYWORDS:
+        if _kw_hit(t, kw):
+            return (None, "event")
+    return (None, None)
+
+
+def primary_bucket(tags):
+    """多标签取"优先级最高"的主题桶，保证一只票只进一个桶、不重复计数。"""
+    best, best_rank = "", len(THEME_RULES) + 1
+    for t in tags or []:
+        name, kind = classify_label(t)
+        if kind == "theme":
+            rank = _THEME_RANK[name]
+            if rank < best_rank:
+                best, best_rank = name, rank
+    return best
+
+
+def board_level(raw):
+    """几天几板 -> 板数（首板=1）。"""
+    s = str(raw or "")
+    m = re.search(r"(\d+)\s*板", s)
+    if m:
+        return int(m.group(1))
+    if "首板" in s:
+        return 1
+    nums = re.findall(r"\d+", s)
+    return int(nums[-1]) if nums else 0
 
 
 def primary_concept(raw: object) -> str:
@@ -39,9 +147,45 @@ def fmt_pct(x, nd=1):
     return "—" if x is None else f"{x:.{nd}f}%"
 
 
-def build_concept_chart(dates, pool_concepts, top_n=15):
-    """最近6个交易日（含当天）涨停股按主概念去重计数，输出每日柱状图。"""
+SORT_JS = (
+    '<script>(function(){var g=document.getElementById("conceptGrid");if(!g)return;'
+    'var head=g.parentElement.querySelector(".concept-head");if(!head)return;'
+    'var btns=head.querySelectorAll(".csort");'
+    'function resort(k){var rows=[].slice.call(g.querySelectorAll(".crow"));'
+    'rows.sort(function(a,b){var af=a.hasAttribute("data-fixed"),bf=b.hasAttribute("data-fixed");'
+    'if(af!==bf)return af?1:-1;'
+    'var av=Number(a.getAttribute("data-"+k))||0,bv=Number(b.getAttribute("data-"+k))||0;'
+    'if(bv!==av)return bv-av;'
+    'return (Number(b.getAttribute("data-tot"))||0)-(Number(a.getAttribute("data-tot"))||0);});'
+    'rows.forEach(function(r){g.appendChild(r);});}'
+    'btns.forEach(function(b){b.addEventListener("click",function(e){e.preventDefault();e.stopPropagation();'
+    'btns.forEach(function(x){x.classList.toggle("on",x===b);});resort(b.getAttribute("data-sort"));});});'
+    '})();</script>'
+)
+
+
+def _bar_html(dates, counts, max_n):
+    bars = []
+    for i, (d, n) in enumerate(zip(dates, counts)):
+        prev = counts[i - 1] if i > 0 else None
+        cls = "flat" if prev is None or n == prev else ("up" if n > prev else "down")
+        if i == len(dates) - 1:
+            cls += " now"
+        h = max(1, round(26 * math.log1p(n) / math.log1p(max_n)))
+        chg = "" if prev is None else f"，较前一日{n - prev:+d}"
+        bars.append(
+            f'<span class="cb {cls}" title="{d} 涨停 {n} 只{chg}">'
+            f'<em>{n}</em><i style="height:{h}px"></i><u>{d[8:]}</u></span>'
+        )
+    return "".join(bars)
+
+
+def build_concept_chart(dates, pool_concepts, top_n=6):
+    """近6日涨停股按归并主题统计：一只票只进一个桶；柱高全局对数归一；默认按动量排序。"""
     daily = defaultdict(lambda: defaultdict(set))
+    maxboard = defaultdict(int)
+    stats = defaultdict(int)
+
     for d in dates:
         path = DATA_ROOT / d / f"01_stocks_raw_{d}.json"
         if not path.exists():
@@ -51,54 +195,81 @@ def build_concept_chart(dates, pool_concepts, top_n=15):
             if not x.get("is_limit_up"):
                 continue
             code = str(x.get("code") or "")
-            c = pool_concepts.get(code)
-            if not c:
-                tags = [str(t).strip() for t in (x.get("all_tags") or []) if str(t).strip()]
-                c = next((t for t in tags if not any(w in t for w in EVENT_WORDS)), "其他")
-            daily[c or "其他"][d].add(code)
-
-    total = len(daily)
-    ranked = sorted(
-        daily.items(),
-        key=lambda kv: (-sum(len(kv[1].get(d, ())) for d in dates), kv[0]),
-    )[:top_n]
-    max_n = max((len(byday.get(d, ())) for _, byday in ranked for d in dates), default=1)
-    rows = []
-    for name, byday in ranked:
-        counts = [len(byday.get(d, ())) for d in dates]
-        bars = []
-        for i, (d, n) in enumerate(zip(dates, counts)):
-            prev = counts[i - 1] if i > 0 else None
-            if prev is None:
-                cls = "flat"
-            elif n > prev:
-                cls = "up"
-            elif n < prev:
-                cls = "down"
+            stats["rows"] += 1
+            tags = [str(t).strip() for t in (x.get("all_tags") or []) if str(t).strip()]
+            kinds = {classify_label(t)[1] for t in tags} if tags else set()
+            bucket = primary_bucket(tags)
+            if not bucket:
+                name, kind = classify_label(pool_concepts.get(code))
+                bucket = name if kind == "theme" else ""
+            if bucket:
+                stats["tagged"] += 1
+            elif "attr" in kinds:
+                stats["attr"] += 1
+                continue
+            elif "event" in kinds:
+                stats["event"] += 1
+                continue
             else:
-                cls = "flat"
-            if i == len(dates) - 1:
-                cls += " now"
-            h = max(1, round(n / max_n * 26))
-            chg = "" if prev is None else f"，较前一日{n - prev:+d}"
-            bars.append(
-                f'<span class="cb {cls}" title="{d} 涨停 {n} 只{chg}">'
-                f'<em>{n}</em><i style="height:{h}px"></i><u>{d[8:]}</u></span>'
-            )
+                stats["other"] += 1
+                bucket = "其他"
+            daily[bucket][d].add(code)
+            lv = board_level(x.get("high_days_raw"))
+            if lv > maxboard[bucket]:
+                maxboard[bucket] = lv
+
+    n = len(dates)
+    counts = {k: [len(v.get(d, ())) for d in dates] for k, v in daily.items()}
+
+    def momentum(c):
+        return sum(c[-3:]) - sum(c[:3]) if n >= 6 else sum(c[n // 2:]) - sum(c[:n // 2])
+
+    themes = [(k, c) for k, c in counts.items() if k != "其他"]
+    themes.sort(key=lambda kv: (0 if sum(kv[1][-3:]) >= 3 else 1,
+                                -momentum(kv[1]), -kv[1][-1], -sum(kv[1]), kv[0]))
+    max_n = max((max(c) for _, c in themes), default=1) or 1
+
+    rows = []
+    for name, c in themes[:top_n]:
+        mom = momentum(c)
+        d = c[-1] - (c[-2] if len(c) > 1 else 0)
+        cls = "up" if d > 0 else ("down" if d < 0 else "flat")
+        arrow = "—" if d == 0 else ("▲" if d > 0 else "▼") + str(abs(d))
         safe = html.escape(name, quote=True)
         rows.append(
-            f'<div class="crow"><span class="cl concept-link" data-concept="{safe}" '
-            f'title="点击只看该概念：{safe}">{safe}</span>'
-            f'<span class="cbs">{"".join(bars)}</span>'
-            f'<b class="ctotal" title="6日合计">{sum(counts)}</b></div>'
+            f'<div class="crow" data-mom="{mom}" data-tot="{sum(c)}">'
+            f'<span class="cl concept-link" data-concept="{safe}" title="点击只看该概念：{safe}">'
+            f'{safe}</span>'
+            f'<span class="cdelta {cls}" title="较前一交易日 {d:+d} 家">{arrow}</span>'
+            f'<span class="cbs">{_bar_html(dates, c, max_n)}</span>'
+            f'<b class="cmax" title="6日内最高连板">{maxboard[name] or 1}板</b>'
+            f'<b class="ctotal" title="6日合计">{sum(c)}</b></div>'
         )
+
+    hot = [n for n, c in themes[:top_n] if momentum(c) >= 2][:2]
+    cold = [n for n, c in themes[:top_n] if momentum(c) <= -2][-2:]
+    wind = ('<div class="cwind">今日风向：'
+            f'<span class="cwup">↑ {("、".join(hot) or "无")}</span>'
+            f'<span class="cwdn">↓ {("、".join(cold) or "无")}</span>'
+            '（按近3日动量）</div>')
+
+    cov = stats["tagged"] / stats["rows"] * 100 if stats["rows"] else 0
+    foot = (f'属性剔除 {stats["attr"]} 只 · 事件剔除 {stats["event"]} 只 · '
+            f'未归类 {stats["other"]} 只')
     return (
         '<details class="concept-panel">'
         '<summary class="concept-head" title="点击展开 / 收起">'
-        '<span class="ctitle">概念近6日涨停家数</span>'
-        f'<span class="ccount">{total} 个概念</span>'
+        '<span class="ctitle">概念风口 · 前6板块</span>'
+        f'<span class="ccount">归因 {stats["tagged"]}/{stats["rows"]}（{cov:.1f}%）· {len(themes)} 个桶</span>'
+        '<span class="csort on" data-sort="mom">动量</span>'
+        '<span class="csort" data-sort="tot">总量</span>'
         '<span class="chev">▸</span></summary>'
-        f'<div class="concept-grid">{"".join(rows)}</div></details>'
+        + wind +
+        '<div class="concept-grid" id="conceptGrid">' + "".join(rows) + '</div>'
+        f'<div class="cfoot">{foot}。▲▼ = 较前一交易日的家数变化；柱高按全局对数归一（1—3 家也看得见）；'
+        '风向按近3日 vs 前3日动量（±2 家）。</div>'
+        + SORT_JS +
+        '</details>'
     )
 
 
@@ -211,6 +382,9 @@ def main():
                 pool_concepts[code] = primary_concept(row.get("概念"))
                 board_by_code[code] = (row.get("板块") or "").strip()
 
+    # 表格「概念」列保持原值，另外挂一个归并桶，供面板点击时筛选
+    pool_buckets = {c: (classify_label(v)[0] or "") for c, v in pool_concepts.items()}
+
     con = sqlite3.connect(str(DB))
     con.row_factory = sqlite3.Row
     names = {r["code"]: (r["name"] or "", r["board"] or "") for r in con.execute("select code,name,board from pool_quotes")}
@@ -258,6 +432,7 @@ def main():
             stocks.append(dict(
                 code=code, name=nm, board=bd, price=close,
                 concept=pool_concepts.get(code, ""),
+                bucket=pool_buckets.get(code, ""),
                 cap=cap_yi, ma5=ma5, ma20=ma20, dev5=dev5, pos=pos, above20=above20,
                 missing=True, signal="数据不足",
                 winner=None, new_profit=None, prev_new_profit=None, stability=None,
@@ -344,6 +519,7 @@ def main():
         stocks.append(dict(
             code=s["code"], name=s["name"], board=bd, price=s["latest_close"],
             concept=pool_concepts.get(code, ""),
+            bucket=pool_buckets.get(code, ""),
             cap=cap_yi, ma5=ma5, ma20=ma20, dev5=dev5, pos=pos, above20=above20,
             missing=False, signal=s["latest_signal"],
             winner=winner, new_profit=new_profit_latest,
@@ -451,6 +627,10 @@ h1.brand img { display:block; height:56px; width:auto; max-width:min(70vw, 440px
 .crow .cb u { margin-top:2px; font-size:7.5px; line-height:1; color:var(--weak); text-decoration:none; }
 .crow .cb.now u { color:var(--gold); }
 .crow .ctotal { margin-left:auto; width:30px; text-align:right; color:var(--gold); font-weight:650; }
+.crow .cmax { width:34px; text-align:right; color:var(--muted); font-weight:650; }
+.concept-head .csort { background:#1c2635; color:var(--muted); border:1px solid var(--line); border-radius:4px; padding:2px 8px; font-size:10px; cursor:pointer; }
+.concept-head .csort.on { color:var(--accent); border-color:#4b6288; }
+.cfoot { color:var(--weak); font-size:10px; padding:2px 12px 10px; }
 input,select { background:#10151d; color:var(--text); border:1px solid var(--line); border-radius:5px; padding:6px 8px; outline:none; font-size:11.5px; }
 input { width:174px; }
 input:focus,select:focus { border-color:#4b6288; }
@@ -509,8 +689,11 @@ thead select { width:90%; max-width:90%; padding:2px 0; font-size:9px; cursor:po
 .head-control { display:flex; flex-direction:column; align-items:flex-start; gap:3px; }
 .preset-btn { background:#10151d; color:var(--sel); border:1px solid var(--selborder); border-radius:5px; padding:5px 10px; font-size:11px; cursor:pointer; }
 .preset-btn:hover { background:var(--selbg); }
-.preset-group { display:flex; gap:4px; flex-wrap:wrap; }
+.preset-group { display:flex; gap:4px; flex-wrap:wrap; align-items:center; }
+.preset-label { color:var(--muted); font-size:11px; letter-spacing:.5px; }
 .preset-btn.on { background:var(--selbg); color:#fff; border-color:var(--sel); font-weight:650; }
+.preset-btn .pnum { margin-left:5px; color:var(--gold); font-weight:650; font-style:normal; }
+.preset-btn.on .pnum { color:#fff; }
 .head-control label { white-space:nowrap; }
 .head-control select { width:100%; max-width:100%; padding:2px 1px; font-size:10px; cursor:pointer; }
 .arrow { display:inline-block; width:9px; margin-left:2px; color:var(--accent); font-size:9px; }
@@ -601,10 +784,11 @@ __CONCEPT__
   <button id="conceptClear" class="concept-clear" style="display:none">概念：<b id="conceptName"></b> ×</button>
   <div class="pager" id="pagerTop"></div>
   <div class="count" id="count"></div>
-  <div class="preset-group" role="group" aria-label="口径预设">
-    <button type="button" class="preset-btn on" data-preset="safe" title="默认口径（回测最优）：获利≥40% + 连涨≥3天 + 连流≥1天 + 股价&lt;4元 —— 次日上涨 45.61%、涨停 5.26%（2.2x）、平均收益 +0.105%、跌超5% 5.8%，五项指标全部不劣于基线">口径：稳健</button>
-    <button type="button" class="preset-btn" data-preset="many" title="票多口径：获利≥50% + 连涨≥1天 + 连流≥1天 + 股价&lt;5元 —— 次日涨停 4.42%（1.9x）、日均 1.64 只、35% 交易日有票">口径：票多</button>
-    <button type="button" class="preset-btn" data-preset="risk" title="搏涨停口径：获利≥80% + 连流≥2天 + 距5日线&gt;+5% —— 次日涨停 11.88%（5x），但跌超5% 22.8%、日均 0.21 只">口径：搏涨停</button>
+  <div class="preset-group" role="group" aria-label="模式预设">
+    <span class="preset-label">模式</span>
+    <button type="button" class="preset-btn on" data-preset="safe" title="稳健模式（默认）：获利≥40% + 连涨≥3天 + 连流≥1天 + 股价&lt;4元 —— 次日上涨 45.61%、涨停 5.26%（2.2x）、平均收益 +0.105%、跌超5% 5.8%，五项指标全部不劣于基线；代价是历史 75% 的交易日无信号">稳健<b class="pnum">—</b></button>
+    <button type="button" class="preset-btn" data-preset="many" title="票多模式：获利≥50% + 连涨≥1天 + 连流≥1天 + 股价&lt;5元 —— 次日涨停 4.42%（1.9x）、日均 1.64 只、35% 交易日有票；上涨率与平均收益劣于基线">票多<b class="pnum">—</b></button>
+    <button type="button" class="preset-btn" data-preset="risk" title="搏涨停模式：获利≥80% + 连流≥2天 + 距5日线&gt;+5% —— 次日涨停 11.88%（5x），但平均收益 −1.156%、跌超5% 22.8%、83% 交易日无信号">搏涨停<b class="pnum">—</b></button>
   </div>
   <div class="selection-stats" id="selectionStats" role="status" aria-live="polite"></div>
 </div>
@@ -670,13 +854,28 @@ function applyPreset(p) {
   state.ranges = { ...f.ranges };
   state.page = 1;
   PRESET = p;
-  document.querySelectorAll('.preset-btn').forEach(b => b.classList.toggle('on', b.dataset.preset === p));
-  render();
+  render();   // 高亮由 render() 统一按「状态是否与模式完全一致」决定
+}
+// 各模式单独的命中只数：只按模式自身条件算，不受用户临时搜索/概念筛选影响
+// （按钮上直接显示，点之前就知道这个模式今天有几只票）
+function countPreset(p) {
+  const f = PRESETS[p]; if (!f) return 0;
+  const r = f.ranges || {};
+  let n = 0;
+  for (const s of stocks) {
+    if (s.missing) continue;
+    if (f.win !== 'all' && (s.winner == null || s.winner < Number(f.win))) continue;
+    if (r.consecProfit && (s.consec_profit == null || s.consec_profit < Number(r.consecProfit.slice(3)))) continue;
+    if (r.consecInflow && (s.consec_inflow == null || s.consec_inflow < Number(r.consecInflow.slice(3)))) continue;
+    if (r.price && r.price !== 'all' && !inRange(s.price, r.price)) continue;
+    if (r.dev && r.dev !== 'all' && !inRange(s.dev5, r.dev)) continue;
+    n++;
+  }
+  return n;
 }
 const state = { q:'', win:DEFAULT_FILTER.win, concept:'', sort:'flow_6d', dir:-1, page:1,
                 ranges:{ ...DEFAULT_FILTER.ranges } };
 document.querySelectorAll('.preset-btn').forEach(b => {
-  b.classList.toggle('on', b.dataset.preset === PRESET);
   b.addEventListener('click', () => applyPreset(b.dataset.preset));
 });
 const $ = id => document.getElementById(id);
@@ -808,7 +1007,7 @@ function filtered() {
     }
     const market = state.ranges.market || 'all';
     if (market !== 'all' && market !== (s.board === '创业板' ? 'cy' : 'main')) return false;
-    if (state.ranges.concept && state.ranges.concept !== s.concept) return false;
+    if (state.ranges.concept && state.ranges.concept !== s.concept && state.ranges.concept !== s.bucket) return false;
     for (const [key,range] of Object.entries(state.ranges)) {
       if (!key.startsWith('day') || range === 'all') continue;
       const i = Number(key.match(/[0-9]+$/)?.[0]);
@@ -911,6 +1110,17 @@ function render() {
   const start = (state.page - 1) * PAGE_SIZE;
   const pageRows = arr.slice(start, start + PAGE_SIZE);
   $('count').textContent = `${arr.length} 只 · 第 ${state.page}/${totalPages} 页 · ${arr.length ? start+1 : 0}-${Math.min(start+PAGE_SIZE, arr.length)}`;
+  // 每个模式按钮上显示它自己的命中只数（与当前筛选无关，切换前就能比较）
+  document.querySelectorAll('.preset-btn').forEach(b => {
+    const el = b.querySelector('.pnum');
+    if (el) el.textContent = countPreset(b.dataset.preset) + '只';
+  });
+  // 只有当前筛选与某个模式完全一致时才高亮；用户手动改过筛选就别再假装还处于该模式
+  const pf = PRESETS[PRESET];
+  const pk = ['price', 'dev', 'consecProfit', 'consecInflow'];
+  const exact = !!pf && String(state.win) === String(pf.win)
+    && pk.every(k => (state.ranges[k] || 'all') === (pf.ranges[k] || 'all'));
+  document.querySelectorAll('.preset-btn').forEach(b => b.classList.toggle('on', exact && b.dataset.preset === PRESET));
   const active = [['win','获利']].filter(([id]) => state[id] !== 'all');
   $('selectionStats').innerHTML = `<span>筛选结果 <b>${arr.length}/${stocks.length}</b> 只（全结果，非本页）</span><span>集中度中位数 <b>${metric(arr,s=>s.concentration)}</b></span><span>存量获利中位数 <b>${metric(arr,s=>s.winner)}</b></span><span>距5日线中位数 <b>${metric(arr,s=>s.dev5)}</b></span><span>排序：<b>${esc(({flow_6d:'6日流入占比总计',profit_6d:'6日获利比例总和',inflow:'流入占比',profit_total:'获利总和',conc:'集中度',winner:'存量获利',dev_abs:'距5日线绝对距离',price:'收盘价',code:'股票代码',concept:'概念'})[state.sort] || (state.sort.startsWith('day') ? `${DATA.dates[Number(state.sort.match(/[0-9]+$/)?.[0] || 0)]?.slice(5) || ''}${state.sort.startsWith('dayprofit')?'获利比例':'流入占比'}` : '未排序'))} ${state.sort==='none'?'':state.dir===1?'↑':'↓'}</b></span>`;
   const chips = [];
