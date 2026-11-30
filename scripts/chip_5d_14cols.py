@@ -249,9 +249,30 @@ def scan_limitup(dates, pool_raw):
     return daily, maxboard, stats, code_bucket
 
 
-def build_concept_chart(dates, scanned, top_n=6):
+COOL_TINT = "hsl(208,38%,68%)"
+
+
+def bucket_palette(totals):
+    """按近6日合计给每个板块定一个颜色：家数越多越暖（冷蓝 → 琥珀 → 红），同一名字两处同色。"""
+    vals = [v for v in totals.values() if v]
+    if not vals:
+        return {}
+    lo, hi = min(vals), max(vals)
+    span = math.log1p(hi) - math.log1p(lo)
+    out = {}
+    for name, tot in totals.items():
+        t = 0.0 if span <= 0 else (math.log1p(max(tot, 0)) - math.log1p(lo)) / span
+        hue = 208 - 208 * t          # 208 冷蓝 → 0 红
+        sat = 38 + 34 * t
+        lig = 68 - 9 * t
+        out[name] = f"hsl({hue:.0f},{sat:.0f}%,{lig:.0f}%)"
+    return out
+
+
+def build_concept_chart(dates, scanned, palette=None, top_n=6):
     """近6日涨停股按归并主题统计：一只票只进一个桶；柱高全局对数归一；默认按动量排序。"""
     daily, maxboard, stats, _ = scanned
+    palette = palette or {}
     n = len(dates)
     counts = {k: [len(v.get(d, ())) for d in dates] for k, v in daily.items()}
 
@@ -270,9 +291,10 @@ def build_concept_chart(dates, scanned, top_n=6):
         cls = "up" if d > 0 else ("down" if d < 0 else "flat")
         arrow = "—" if d == 0 else ("▲" if d > 0 else "▼") + str(abs(d))
         safe = html.escape(name, quote=True)
+        tint = palette.get(name, "")
         rows.append(
             f'<div class="crow" data-mom="{mom}" data-tot="{sum(c)}">'
-            f'<span class="cl concept-link" data-concept="{safe}" title="点击只看该板块：{safe}">'
+            f'<span class="cl concept-link" data-concept="{safe}" style="color:{tint}" title="点击只看该板块：{safe}">'
             f'{safe}</span>'
             f'<span class="cdelta {cls}" title="较前一交易日 {d:+d} 家">{arrow}</span>'
             f'<span class="cbs">{_bar_html(dates, c, max_n)}</span>'
@@ -301,7 +323,7 @@ def build_concept_chart(dates, scanned, top_n=6):
         + wind +
         '<div class="concept-grid" id="conceptGrid">' + "".join(rows) + '</div>'
         f'<div class="cfoot">{foot}。▲▼ = 较前一交易日的家数变化；柱高按全局对数归一（1—3 家也看得见）；'
-        '风向按近3日 vs 前3日动量（±2 家）。</div>'
+        '风向按近3日 vs 前3日动量（±2 家）；板块名颜色 = 近6日家数热度（冷蓝→琥珀→红，越暖越强）。</div>'
         + SORT_JS +
         '</details>'
     )
@@ -426,6 +448,15 @@ def main():
     pool_buckets = {c: (code_bucket.get(c) or tag_bucket.get(c) or "") for c in pool_codes}
     pool_src = {c: ("limit" if code_bucket.get(c) else ("tag" if tag_bucket.get(c) else "")) for c in pool_codes}
 
+    # 板块配色：近6日涨停家数越多越暖；面板与表格列共用同一份，点哪个名字颜色都对得上
+    daily_map = scanned[0]
+    bucket_totals = {k: sum(len(v.get(d, ())) for d in dates) for k, v in daily_map.items() if k != "其他"}
+    palette = bucket_palette(bucket_totals)
+    # 只在概念标签里出现、近6日没涨停过的桶，给它最冷的一档，避免名字没色
+    for b in set(pool_buckets.values()):
+        if b and b not in palette:
+            palette[b] = COOL_TINT
+
     con = sqlite3.connect(str(DB))
     con.row_factory = sqlite3.Row
     names = {r["code"]: (r["name"] or "", r["board"] or "") for r in con.execute("select code,name,board from pool_quotes")}
@@ -475,6 +506,8 @@ def main():
                 concept=pool_concepts.get(code, ""),
                 bucket=pool_buckets.get(code, ""),
                 bucket_src=pool_src.get(code, ""),
+                bucket_color=palette.get(pool_buckets.get(code, ""), ""),
+                bucket_tot=bucket_totals.get(pool_buckets.get(code, ""), 0),
                 cap=cap_yi, ma5=ma5, ma20=ma20, dev5=dev5, pos=pos, above20=above20,
                 missing=True, signal="数据不足",
                 winner=None, new_profit=None, prev_new_profit=None, stability=None,
@@ -563,6 +596,8 @@ def main():
             concept=pool_concepts.get(code, ""),
             bucket=pool_buckets.get(code, ""),
             bucket_src=pool_src.get(code, ""),
+            bucket_color=palette.get(pool_buckets.get(code, ""), ""),
+            bucket_tot=bucket_totals.get(pool_buckets.get(code, ""), 0),
             cap=cap_yi, ma5=ma5, ma20=ma20, dev5=dev5, pos=pos, above20=above20,
             missing=False, signal=s["latest_signal"],
             winner=winner, new_profit=new_profit_latest,
@@ -606,7 +641,7 @@ def main():
         x["flow_6d_total"] = round(sum(r["flow_share"] for r in rows6), 2) if complete and all(r.get("flow_share") is not None for r in rows6) else None
         x["profit_6d_total"] = round(sum(r["profit"] for r in rows6), 2) if complete and all(r.get("profit") is not None for r in rows6) else None
 
-    concept_panel = build_concept_chart(dates, scanned)
+    concept_panel = build_concept_chart(dates, scanned, palette)
 
     missing_count = sum(1 for x in stocks if x["missing"])
     streak2 = sum(1 for x in stocks if not x["missing"] and x["consec_profit"] >= 2)
@@ -942,9 +977,11 @@ const conceptHtml = s => {
   const c = conceptName(s);
   if (!c) return '<div class="cc dim">—</div>';
   const weak = s.bucket_src === 'tag';
+  const tint = s.bucket_color ? ` style="color:${s.bucket_color}${weak ? ';opacity:.6' : ''}"` : '';
   const raw = s.concept && s.concept !== c ? `；池内原标签：${s.concept}` : '';
-  const tip = weak ? `按概念标签归类（近6日未涨停）${raw}` : `近6日涨停原因：${c}${raw}`;
-  return `<div class="cc concept-link${weak ? ' dim' : ''}" data-concept="${esc(c)}" title="点击只看该板块：${esc(tip)}">${esc(c)}</div>`;
+  const tot = s.bucket_tot ? `；近6日涨停 ${s.bucket_tot} 只` : '';
+  const tip = weak ? `按概念标签归类（近6日未涨停）${raw}${tot}` : `近6日涨停原因：${c}${tot}${raw}`;
+  return `<div class="cc concept-link${weak ? ' dim' : ''}"${tint} data-concept="${esc(c)}" title="点击只看该板块：${esc(tip)}">${esc(c)}</div>`;
 };
 
 function dayCell(s, i) {
