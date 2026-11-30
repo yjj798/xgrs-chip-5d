@@ -756,6 +756,15 @@ function filtered() {
       if (!key.startsWith('day') || range === 'all') continue;
       const i = Number(key.match(/[0-9]+$/)?.[0]);
       const r = s.rows[i];
+      if (range === 'cont') {
+        if (i <= 0) return false;
+        const prev = s.rows[i - 1];
+        if (!prev || prev.missing) return false;
+        const cur = key.startsWith('dayprofit') ? r.profit : r.flow_share;
+        const last = key.startsWith('dayprofit') ? prev.profit : prev.flow_share;
+        if (cur == null || last == null || cur < last) return false;
+        continue;
+      }
       if (!r || r.missing || !inRange(key.startsWith('dayprofit') ? r.profit : r.flow_share,range)) return false;
     }
     if (state.concept && (s.concept || '') !== state.concept) return false;
@@ -801,7 +810,11 @@ function chooseSort(key, dir) {
 }
 function updateSortIndicators() {
   document.querySelectorAll('.sort-head').forEach(el => el.classList.toggle('active', el.dataset.sort === state.sort));
-  document.querySelectorAll('.metric-toggle').forEach(el => { el.classList.toggle('active', el.dataset.metric === state.sort || !!state.ranges[el.dataset.metric] && state.ranges[el.dataset.metric] !== 'all'); el.title = `${el.getAttribute('aria-label')}；当前阈值：${state.ranges[el.dataset.metric] || '全部'}`; });
+  document.querySelectorAll('.metric-toggle').forEach(el => {
+    const r = state.ranges[el.dataset.metric] || 'all';
+    el.classList.toggle('active', el.dataset.metric === state.sort || r !== 'all');
+    el.title = `${el.getAttribute('aria-label')}；当前阈值：${r === 'all' ? '全部' : r === 'cont' ? '持续' : r.replace('gt:', '>') + '%'}`;
+  });
   document.querySelectorAll('.facet-toggle').forEach(el => { const k=el.dataset.facet; const f=k==='winner'?state.win:state.ranges[k==='dev_abs'?'dev':k]; el.classList.toggle('active', state.sort===k || !!f && f!=='all'); });
   document.querySelectorAll('thead select').forEach(el => {
     el.classList.toggle('active', el.dataset.key === state.sort ||
@@ -874,9 +887,12 @@ document.querySelectorAll('.metric-toggle').forEach(btn => btn.addEventListener(
   activeMetric = btn;
   const key = btn.dataset.metric, range = state.ranges[key] || 'all';
   const title = key.includes('profit') ? '获利比例' : '流入占比';
-  metricMenu.innerHTML = `<div class="metric-caption">${title} · ${range === 'all' ? '全部' : range.replace('gt:', '>') + '%'} · ${state.sort === key ? (state.dir === 1 ? '升序' : '降序') : '未排序'}</div>` +
+  const i = Number(key.match(/[0-9]+$/)?.[0]);
+  const rangeText = range === 'all' ? '全部' : range === 'cont' ? '持续' : range.replace('gt:', '>') + '%';
+  metricMenu.innerHTML = `<div class="metric-caption">${title} · ${rangeText} · ${state.sort === key ? (state.dir === 1 ? '升序' : '降序') : '未排序'}</div>` +
     `<button type="button" data-action="asc">↑ 从低到高</button><button type="button" data-action="desc">↓ 从高到低</button>` +
     `<button type="button" data-action="all">全部（清除此列筛选）</button>` +
+    (i > 0 ? `<button type="button" data-action="cont">持续（当日 ≥ 昨日）${range === 'cont' ? ' ✓' : ''}</button>` : '') +
     (key.startsWith('dayprofit') ? [10,20,30,40,50,60,70,80,90] : [0,5,10,15,20,25,30]).map(n => `<button type="button" data-action="gt:${n}">&gt;${n}%${range === `gt:${n}` ? ' ✓' : ''}</button>`).join('');
   const box = btn.getBoundingClientRect();
   metricMenu.style.left = `${Math.max(4, Math.min(box.left, innerWidth - 134))}px`;
