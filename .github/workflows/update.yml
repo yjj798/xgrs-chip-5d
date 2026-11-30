@@ -1,11 +1,8 @@
 name: 每日更新五日筹码
 
 on:
-  schedule:
-    # 北京时间工作日 09:35 / 12:00 / 16:00（16:00 为收盘档，唯一会发布的档位）
-    - cron: "35 1 * * 1-5"
-    - cron: "0 4 * * 1-5"
-    - cron: "0 8 * * 1-5"
+  # 定时由 Cloudflare Worker `xgrs-update` 的 cron 负责（北京时间 09:20 / 12:00 / 16:00），
+  # 这里只保留手动触发入口。GitHub 自带 schedule 实测投递率很差，已移除。
   workflow_dispatch:
     inputs:
       date:
