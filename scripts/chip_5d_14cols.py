@@ -28,8 +28,8 @@ THEME_RULES = (
     ("华为链", ("华为", "鸿蒙", "昇腾", "鲲鹏")),
     ("机器人", ("机器人", "减速器", "灵巧手", "机器视觉", "人形", "具身智能", "物理AI",
                "电子皮肤", "关节模组", "传感器", "柔性传感")),
-    ("半导体", ("芯片", "半导体", "封装", "光刻", "集成电路", "晶圆", "存储", "IGBT",
-               "SiC", "电子化学品", "HDI", "磷化铟", "陶瓷纤维")),
+    ("半导体", ("芯片", "半导体", "封装", "封测", "光刻", "集成电路", "晶圆", "存储", "IGBT",
+               "SiC", "电子化学品", "HDI", "磷化铟", "陶瓷纤维", "中芯国际")),
     ("光模块CPO", ("CPO", "共封装光学", "光模块", "光通信")),
     ("算力服务器", ("算力", "AIDC", "东数西算", "液冷", "服务器", "数据中心", "超算", "PCB",
                    "智算", "连接器")),
@@ -50,7 +50,7 @@ THEME_RULES = (
     ("军工", ("军工", "军民融合", "国防", "航空发动机", "航母", "船舶", "海工")),
     ("高端制造", ("高端装备", "工业母机", "机床", "机械", "工程机械", "仪器", "自动化", "装备")),
     ("建筑建材", ("建筑", "建材", "水泥", "装修", "工程", "交运", "港口", "航运", "物流", "高速")),
-    ("医药", ("创新药", "医药", "医疗器械", "脑机接口", "疫苗", "CXO", "中药", "减肥药", "流感",
+    ("医药", ("创新药", "医药", "医疗器械", "脑机接口", "疫苗", "CXO", "CRO", "中药", "减肥药", "流感",
              "医疗服务", "中成药", "体外诊断")),
     ("消费", ("零售", "跨境电商", "家电", "智能家居", "养老", "食品", "白酒", "旅游", "免税",
              "纺织", "服装", "养殖", "水产", "生猪", "饲料", "农业", "种业", "预制菜", "海参",
@@ -59,9 +59,9 @@ THEME_RULES = (
     ("资源周期", ("有色", "稀土", "煤炭", "钢铁", "化工", "天然气", "石油", "黄金", "铜", "铝",
                  "磷矿", "锂矿", "甲醇", "化学", "化肥", "农药", "材料", "民爆")),
     ("传媒游戏", ("游戏", "传媒", "影视", "短剧", "漫剧", "出版", "IP运营", "AI玩具", "营销",
-                 "影游")),
-    ("AI应用", ("人工智能", "AI应用", "大模型", "DeepSeek", "AIGC", "生成式", "端侧AI",
-                "AI手机", "多模态", "智能体")),
+                 "影游", "谷子")),
+    ("AI应用", ("人工智能", "AI应用", "大模型", "DeepSeek", "AIGC", "ChatGPT", "生成式", "端侧AI",
+                "AI手机", "多模态", "智能体", "AI语料", "AI视频")),
 )
 
 # 属性标签：说的是"这只票是什么"，不是"资金在炒什么"，一律不进风口统计
@@ -143,6 +143,26 @@ def primary_concept(raw: object) -> str:
     return parts[0] if parts else "其他"
 
 
+def bucket_from_concept(raw):
+    """把「概念」列整串（可能多段）归并到主题桶；取优先级最高的那段。
+
+    「华为链」是供应链伞形标签（池里 97 只挂"华为概念"，但多数同时挂在更具体的行业标签上），
+    所以在弱证据场景先跳过它，只有确实没别的主题时才落华为链。
+    """
+    parts = [p.strip().lstrip("★ ").strip() for p in re.split(r"[·,，]", str(raw or "")) if p.strip()]
+    for defer in (("华为链", "机器人"), ("华为链",), ()):
+        best, best_rank = "", len(THEME_RULES) + 1
+        for p in parts:
+            name, kind = classify_label(p)
+            if kind == "theme" and name not in defer:
+                rank = _THEME_RANK[name]
+                if rank < best_rank:
+                    best, best_rank = name, rank
+        if best:
+            return best
+    return ""
+
+
 def fmt_pct(x, nd=1):
     return "—" if x is None else f"{x:.{nd}f}%"
 
@@ -180,30 +200,38 @@ def _bar_html(dates, counts, max_n):
     return "".join(bars)
 
 
-def build_concept_chart(dates, pool_concepts, top_n=6):
-    """近6日涨停股按归并主题统计：一只票只进一个桶；柱高全局对数归一；默认按动量排序。"""
+def scan_limitup(dates, pool_raw):
+    """扫窗口内涨停原始文件，产出：桶→日期→股票集合、每桶最高板、计数、股票→最近一次所属桶。
+
+    股票→桶 这张表是「顶部面板」和「表格概念列」共用的唯一词表，保证点哪个板块就能筛出哪些票。
+    """
     daily = defaultdict(lambda: defaultdict(set))
     maxboard = defaultdict(int)
     stats = defaultdict(int)
+    code_bucket = {}
 
     for d in dates:
         path = DATA_ROOT / d / f"01_stocks_raw_{d}.json"
         if not path.exists():
             continue
         data = json.loads(path.read_text(encoding="utf-8"))
+        seen = set()
         for x in data.get("stocks", []):
             if not x.get("is_limit_up"):
                 continue
             code = str(x.get("code") or "")
+            if code in seen:
+                continue
+            seen.add(code)
             stats["rows"] += 1
             tags = [str(t).strip() for t in (x.get("all_tags") or []) if str(t).strip()]
             kinds = {classify_label(t)[1] for t in tags} if tags else set()
             bucket = primary_bucket(tags)
             if not bucket:
-                name, kind = classify_label(pool_concepts.get(code))
-                bucket = name if kind == "theme" else ""
+                bucket = bucket_from_concept(pool_raw.get(code))
             if bucket:
                 stats["tagged"] += 1
+                code_bucket[code] = bucket
             elif "attr" in kinds:
                 stats["attr"] += 1
                 continue
@@ -218,6 +246,12 @@ def build_concept_chart(dates, pool_concepts, top_n=6):
             if lv > maxboard[bucket]:
                 maxboard[bucket] = lv
 
+    return daily, maxboard, stats, code_bucket
+
+
+def build_concept_chart(dates, scanned, top_n=6):
+    """近6日涨停股按归并主题统计：一只票只进一个桶；柱高全局对数归一；默认按动量排序。"""
+    daily, maxboard, stats, _ = scanned
     n = len(dates)
     counts = {k: [len(v.get(d, ())) for d in dates] for k, v in daily.items()}
 
@@ -238,7 +272,7 @@ def build_concept_chart(dates, pool_concepts, top_n=6):
         safe = html.escape(name, quote=True)
         rows.append(
             f'<div class="crow" data-mom="{mom}" data-tot="{sum(c)}">'
-            f'<span class="cl concept-link" data-concept="{safe}" title="点击只看该概念：{safe}">'
+            f'<span class="cl concept-link" data-concept="{safe}" title="点击只看该板块：{safe}">'
             f'{safe}</span>'
             f'<span class="cdelta {cls}" title="较前一交易日 {d:+d} 家">{arrow}</span>'
             f'<span class="cbs">{_bar_html(dates, c, max_n)}</span>'
@@ -372,6 +406,7 @@ def main():
     date_keys = [d.replace("-", "") for d in dates]
 
     pool_codes = []
+    pool_raw = {}
     pool_concepts = {}
     board_by_code = {}
     with POOL_CSV.open(encoding="utf-8-sig") as f:
@@ -379,11 +414,17 @@ def main():
             code = (row.get("代码") or "").strip()
             if code:
                 pool_codes.append(code)
+                pool_raw[code] = row.get("概念") or ""
                 pool_concepts[code] = primary_concept(row.get("概念"))
                 board_by_code[code] = (row.get("板块") or "").strip()
 
-    # 表格「概念」列保持原值，另外挂一个归并桶，供面板点击时筛选
-    pool_buckets = {c: (classify_label(v)[0] or "") for c, v in pool_concepts.items()}
+    # 统一词表：桶名只用一套（与顶部面板同源）。优先级＝窗口内最近一次涨停的涨停原因；
+    # 没涨停过的票退回池内「概念」列归并，但标记为弱证据（页面灰字），一眼能区分。
+    scanned = scan_limitup(dates, pool_raw)
+    code_bucket = scanned[3]
+    tag_bucket = {c: (bucket_from_concept(pool_raw.get(c)) or "") for c in pool_codes}
+    pool_buckets = {c: (code_bucket.get(c) or tag_bucket.get(c) or "") for c in pool_codes}
+    pool_src = {c: ("limit" if code_bucket.get(c) else ("tag" if tag_bucket.get(c) else "")) for c in pool_codes}
 
     con = sqlite3.connect(str(DB))
     con.row_factory = sqlite3.Row
@@ -433,6 +474,7 @@ def main():
                 code=code, name=nm, board=bd, price=close,
                 concept=pool_concepts.get(code, ""),
                 bucket=pool_buckets.get(code, ""),
+                bucket_src=pool_src.get(code, ""),
                 cap=cap_yi, ma5=ma5, ma20=ma20, dev5=dev5, pos=pos, above20=above20,
                 missing=True, signal="数据不足",
                 winner=None, new_profit=None, prev_new_profit=None, stability=None,
@@ -520,6 +562,7 @@ def main():
             code=s["code"], name=s["name"], board=bd, price=s["latest_close"],
             concept=pool_concepts.get(code, ""),
             bucket=pool_buckets.get(code, ""),
+            bucket_src=pool_src.get(code, ""),
             cap=cap_yi, ma5=ma5, ma20=ma20, dev5=dev5, pos=pos, above20=above20,
             missing=False, signal=s["latest_signal"],
             winner=winner, new_profit=new_profit_latest,
@@ -563,7 +606,7 @@ def main():
         x["flow_6d_total"] = round(sum(r["flow_share"] for r in rows6), 2) if complete and all(r.get("flow_share") is not None for r in rows6) else None
         x["profit_6d_total"] = round(sum(r["profit"] for r in rows6), 2) if complete and all(r.get("profit") is not None for r in rows6) else None
 
-    concept_panel = build_concept_chart(dates, pool_concepts)
+    concept_panel = build_concept_chart(dates, scanned)
 
     missing_count = sum(1 for x in stocks if x["missing"])
     streak2 = sum(1 for x in stocks if not x["missing"] and x["consec_profit"] >= 2)
@@ -628,6 +671,12 @@ h1.brand img { display:block; height:56px; width:auto; max-width:min(70vw, 440px
 .crow .cb.now u { color:var(--gold); }
 .crow .ctotal { margin-left:auto; width:30px; text-align:right; color:var(--gold); font-weight:650; }
 .crow .cmax { width:34px; text-align:right; color:var(--muted); font-weight:650; }
+.crow .cdelta { width:42px; text-align:right; font-weight:650; color:var(--muted); }
+.crow .cdelta.up { color:var(--red); }
+.crow .cdelta.down { color:var(--green); }
+.cwind { color:var(--muted); font-size:10.5px; padding:6px 12px 2px; display:flex; gap:12px; flex-wrap:wrap; }
+.cwind .cwup { color:var(--red); font-weight:650; }
+.cwind .cwdn { color:var(--green); font-weight:650; }
 .concept-head .csort { background:#1c2635; color:var(--muted); border:1px solid var(--line); border-radius:4px; padding:2px 8px; font-size:10px; cursor:pointer; }
 .concept-head .csort.on { color:var(--accent); border-color:#4b6288; }
 .cfoot { color:var(--weak); font-size:10px; padding:2px 12px 10px; }
@@ -722,6 +771,7 @@ tbody tr:hover td { background:#151c27; }
 .inflow .p { font-size:12.5px; font-weight:650; color:var(--accent); white-space:nowrap; }
 .concept-cell { width:104px; }
 .concept-cell .cc { font-size:10.5px; color:var(--text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.concept-cell .cc.dim { color:var(--weak); }
 .daycell { width:70px; text-align:center; white-space:nowrap; }
 .daycell .rl { display:flex; justify-content:space-between; gap:5px; white-space:nowrap; font-size:9.5px; color:var(--muted); }
 .daycell .rl b { font-size:12.5px; font-weight:650; font-variant-numeric:tabular-nums; color:var(--text); }
@@ -781,7 +831,7 @@ tbody tr:hover td { background:#151c27; }
 __CONCEPT__
 <div class="toolbar">
   <input id="q" placeholder="搜索代码 / 名称">
-  <button id="conceptClear" class="concept-clear" style="display:none">概念：<b id="conceptName"></b> ×</button>
+  <button id="conceptClear" class="concept-clear" style="display:none">板块：<b id="conceptName"></b> ×</button>
   <div class="pager" id="pagerTop"></div>
   <div class="count" id="count"></div>
   <div class="preset-group" role="group" aria-label="模式预设">
@@ -803,7 +853,7 @@ __CONCEPT__
   <th class="stat-h winner" rowspan="2"><button type="button" class="facet-toggle" data-facet="winner" aria-expanded="false" aria-label="存量获利排序与阈值">获利 ▾</button></th>
   <th class="date-group" colspan="2" title="页面显示的六个交易日逐日相加">合计</th>
   __HEAD_DATES__
-  <th class="stat-h concept-cell" rowspan="2"><button type="button" class="facet-toggle" data-facet="concept" aria-expanded="false" aria-label="概念排序与单一概念筛选">概念 ▾</button></th>
+  <th class="stat-h concept-cell" rowspan="2"><button type="button" class="facet-toggle" data-facet="concept" aria-expanded="false" aria-label="板块排序与单一板块筛选">板块 ▾</button></th>
 </tr>
 <tr class="row3"><th class="day-filter"><button type="button" class="metric-toggle" data-metric="flow_6d" aria-expanded="false" aria-label="六日流入总计排序与筛选">流入Σ ▾</button></th><th class="day-filter"><button type="button" class="metric-toggle" data-metric="profit_6d" aria-expanded="false" aria-label="六日获利比例总和排序与筛选">获利Σ ▾</button></th>__DAY_HEADERS__</tr>
 </thead>
@@ -887,9 +937,15 @@ const pct = (n,d=1) => n == null ? '—' : Number(n).toFixed(d) + '%';
 const xx = n => n == null ? '—' : Number(n).toFixed(2) + 'x';
 const posLabel = p => p == null ? '—' : p <= 30 ? '低位' : p >= 70 ? '高位' : '中位';
 const concLabel = c => c == null ? '—' : c < 10 ? '高度集中' : c < 15 ? '较集中' : '分散';
-const conceptHtml = s => s.concept
-  ? `<div class="cc concept-link" data-concept="${esc(s.concept)}" title="点击只看该概念：${esc(s.concept)}">${esc(s.concept)}</div>`
-  : '<div class="cc">—</div>';
+const conceptName = s => s.bucket || '';
+const conceptHtml = s => {
+  const c = conceptName(s);
+  if (!c) return '<div class="cc dim">—</div>';
+  const weak = s.bucket_src === 'tag';
+  const raw = s.concept && s.concept !== c ? `；池内原标签：${s.concept}` : '';
+  const tip = weak ? `按概念标签归类（近6日未涨停）${raw}` : `近6日涨停原因：${c}${raw}`;
+  return `<div class="cc concept-link${weak ? ' dim' : ''}" data-concept="${esc(c)}" title="点击只看该板块：${esc(tip)}">${esc(c)}</div>`;
+};
 
 function dayCell(s, i) {
   const d = s.rows[i];
@@ -957,7 +1013,7 @@ function sortVal(s, key) {
     case 'conc': return s.concentration;
     case 'winner': return s.winner;
     case 'profit_total': return s.profit_cum[state.profitN || '1'];
-    case 'concept': return s.concept || '';
+    case 'concept': return conceptName(s);
     case 'inflow': return s.inflow_pct[state.inN || '1'];
     case 'cum': return s.cum_new;
     default: return s.code;
@@ -1007,7 +1063,7 @@ function filtered() {
     }
     const market = state.ranges.market || 'all';
     if (market !== 'all' && market !== (s.board === '创业板' ? 'cy' : 'main')) return false;
-    if (state.ranges.concept && state.ranges.concept !== s.concept && state.ranges.concept !== s.bucket) return false;
+    if (state.ranges.concept && state.ranges.concept !== s.bucket) return false;
     for (const [key,range] of Object.entries(state.ranges)) {
       if (!key.startsWith('day') || range === 'all') continue;
       const i = Number(key.match(/[0-9]+$/)?.[0]);
@@ -1023,7 +1079,7 @@ function filtered() {
       }
       if (!r || r.missing || !inRange(key.startsWith('dayprofit') ? r.profit : r.flow_share,range)) return false;
     }
-    if (state.concept && (s.concept || '') !== state.concept) return false;
+    if (state.concept && (s.bucket || '') !== state.concept) return false;
     if (state.q) {
       const q = state.q.toLowerCase();
       if (!(s.code.toLowerCase().includes(q) || (s.name || '').toLowerCase().includes(q))) return false;
@@ -1087,12 +1143,12 @@ function rangeLabel(key, range) {
   if (range === 'cont') return `${dayName}${isProfit ? '获利' : '流入'}持续↑`;
   if (range.startsWith('gt:')) return `${dayName}${isProfit ? '获利' : '流入'}>${range.slice(3)}%`;
   if (key === 'conc') { const p = range.split(':'); return `集中度${p[0]==='narrow'?'收窄':'发散'}·${({high:'高集中',mid:'中集中',wide:'低集中'})[p[1]]||p[1]}`; }
-  if (key === 'price') { const [lo,hi] = range.split(':'); return `股价${lo}–${hi}元`; }
+  if (key === 'price') { const [lo,hi] = range.split(':'); return (lo==='0' && hi!=='1') ? `股价<${hi}元` : `股价${lo}–${hi}元`; }
   if (key === 'dev') { if (range === '5:inf') return '距5日线>+5%'; if (range === '10:inf') return '距5日线>+10%'; if (range === '-inf:-10') return '距5日线<-10%'; const [lo,hi] = range.split(':'); return `距5日线${lo}~${hi}%`; }
   if (key === 'consecProfit') return `连涨≥${range.slice(3)}天`;
   if (key === 'consecInflow') return `连流≥${range.slice(3)}天`;
   if (key === 'market') return range === 'cy' ? '仅创业板' : '仅主板';
-  if (key === 'concept') return `概念:${range}`;
+  if (key === 'concept') return `板块:${range}`;
   return `${key}:${range}`;
 }
 function metric(arr, key) {
@@ -1122,7 +1178,7 @@ function render() {
     && pk.every(k => (state.ranges[k] || 'all') === (pf.ranges[k] || 'all'));
   document.querySelectorAll('.preset-btn').forEach(b => b.classList.toggle('on', exact && b.dataset.preset === PRESET));
   const active = [['win','获利']].filter(([id]) => state[id] !== 'all');
-  $('selectionStats').innerHTML = `<span>筛选结果 <b>${arr.length}/${stocks.length}</b> 只（全结果，非本页）</span><span>集中度中位数 <b>${metric(arr,s=>s.concentration)}</b></span><span>存量获利中位数 <b>${metric(arr,s=>s.winner)}</b></span><span>距5日线中位数 <b>${metric(arr,s=>s.dev5)}</b></span><span>排序：<b>${esc(({flow_6d:'6日流入占比总计',profit_6d:'6日获利比例总和',inflow:'流入占比',profit_total:'获利总和',conc:'集中度',winner:'存量获利',dev_abs:'距5日线绝对距离',price:'收盘价',code:'股票代码',concept:'概念'})[state.sort] || (state.sort.startsWith('day') ? `${DATA.dates[Number(state.sort.match(/[0-9]+$/)?.[0] || 0)]?.slice(5) || ''}${state.sort.startsWith('dayprofit')?'获利比例':'流入占比'}` : '未排序'))} ${state.sort==='none'?'':state.dir===1?'↑':'↓'}</b></span>`;
+  $('selectionStats').innerHTML = `<span>筛选结果 <b>${arr.length}/${stocks.length}</b> 只（全结果，非本页）</span><span>集中度中位数 <b>${metric(arr,s=>s.concentration)}</b></span><span>存量获利中位数 <b>${metric(arr,s=>s.winner)}</b></span><span>距5日线中位数 <b>${metric(arr,s=>s.dev5)}</b></span><span>排序：<b>${esc(({flow_6d:'6日流入占比总计',profit_6d:'6日获利比例总和',inflow:'流入占比',profit_total:'获利总和',conc:'集中度',winner:'存量获利',dev_abs:'距5日线绝对距离',price:'收盘价',code:'股票代码',concept:'板块'})[state.sort] || (state.sort.startsWith('day') ? `${DATA.dates[Number(state.sort.match(/[0-9]+$/)?.[0] || 0)]?.slice(5) || ''}${state.sort.startsWith('dayprofit')?'获利比例':'流入占比'}` : '未排序'))} ${state.sort==='none'?'':state.dir===1?'↑':'↓'}</b></span>`;
   const chips = [];
   if (state.win !== 'all') chips.push([`获利≥${state.win}%`, 'win']);
   for (const [k, v] of Object.entries(state.ranges)) {
@@ -1229,7 +1285,9 @@ const facetMenu = $('facetMenu');
 let activeFacet = null;
 function closeFacetMenu() { facetMenu.hidden=true; if (activeFacet) activeFacet.setAttribute('aria-expanded','false'); activeFacet=null; }
 const facetOptions = {
- price: [['all','全部价格'],['0:4','0–4元'],['0:5','0–5元'], ...Array.from({length:8},(_,i)=>[`${i}:${i+1}`,`${i}–${i+1}元`])],
+ price: [['all','全部价格'],
+         [null,'按包含（股价不超过）'],['0:3','3元内'],['0:4','4元内'],['0:5','5元内'],['0:6','6元内'],['0:7','7元内'],
+         [null,'按区域（1元一档）'], ...Array.from({length:8},(_,i)=>[`${i}:${i+1}`,`${i}–${i+1}元`])],
  dev_abs: [['all','全部距离'],['5:inf','高于+5%'],['-5:5','±5%'],['-10:10','±10%'],['-20:20','±20%'],['-30:30','±30%'],['-inf:-10','低于-10%'],['10:inf','高于+10%']],
  winner: [['all','全部获利'], ...[40,50,60,70,80,90].map(n=>[String(n),`≥${n}%`]),
          ['cp:1','连涨≥1天'],['cp:2','连涨≥2天'],['cp:3','连涨≥3天'],['cp:4','连涨≥4天'],['cp:5','连涨≥5天']],
@@ -1242,12 +1300,15 @@ document.querySelectorAll('.facet-toggle').forEach(btn=>btn.addEventListener('cl
  const current=key==='winner'?state.win:state.ranges[filterKey] || (key==='concept'?'':'all');
  // 获利菜单里「连涨≥N天」选中态要跟着专用键走
  const cpCur = state.ranges.consecProfit ? 'cp:'+state.ranges.consecProfit.slice(3) : '';
- const opts=key==='concept'?[['','全部概念'],...Array.from(new Set(stocks.map(s=>s.concept).filter(Boolean))).sort().map(x=>[x,x])]:facetOptions[key];
+ const opts=key==='concept'?[['','全部板块'],...Array.from(new Set(stocks.map(conceptName).filter(Boolean))).sort().map(x=>[x,x])]:facetOptions[key];
  facetMenu.replaceChildren();
  const curLabel = key==='winner' && cpCur ? (opts.find(o=>o[0]===cpCur)?.[1]||'全部') : (opts.find(o=>o[0]===current)?.[1]||'全部');
  const caption=document.createElement('div');caption.className='menu-caption';caption.textContent=`${btn.textContent.replace('▾','').trim()} · ${key==='concept'?'选择单一概念':curLabel}`;facetMenu.append(caption);
  for(const [action,text] of [['asc','↑ 从低到高'],['desc','↓ 从高到低']]) {const b=document.createElement('button');b.type='button';b.dataset.sort=action;b.textContent=text;facetMenu.append(b);}
- for(const [value,text] of opts){const b=document.createElement('button');b.type='button';b.dataset.filterValue=value;const isCur = value===current || (value.startsWith('cp:') && value===cpCur);b.textContent=text+(isCur?' ✓':'');facetMenu.append(b);}
+ for(const [value,text] of opts){
+  // null = 分组标题（如价格的「按包含 / 按区域」两套区间口径）
+  if(value===null){const h=document.createElement('div');h.className='menu-caption';h.textContent=text;facetMenu.append(h);continue;}
+  const b=document.createElement('button');b.type='button';b.dataset.filterValue=value;const isCur = value===current || (value.startsWith('cp:') && value===cpCur);b.textContent=text+(isCur?' ✓':'');facetMenu.append(b);}
  const box=btn.getBoundingClientRect();facetMenu.style.left=`${Math.max(4,Math.min(box.left,innerWidth-146))}px`;facetMenu.style.top=`${Math.max(4,Math.min(box.bottom+3,innerHeight-346))}px`;facetMenu.hidden=false;btn.setAttribute('aria-expanded','true');
 }));
 facetMenu.addEventListener('click',e=>{

@@ -67,10 +67,12 @@ def main() -> int:
         time.sleep(0.35)
 
     stocks = []
+    seen = set()
     for r in rows:
         code = str(r.get("code") or "").strip()
-        if not code:
+        if not code or code in seen:
             continue
+        seen.add(code)
         reason = str(r.get("reason_type") or r.get("reason_type_raw") or "").strip()
         tags = [t.strip() for t in reason.split("+") if t.strip()]
         stocks.append({
