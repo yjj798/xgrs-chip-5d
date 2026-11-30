@@ -509,6 +509,8 @@ thead select { width:90%; max-width:90%; padding:2px 0; font-size:9px; cursor:po
 .head-control { display:flex; flex-direction:column; align-items:flex-start; gap:3px; }
 .preset-btn { background:#10151d; color:var(--sel); border:1px solid var(--selborder); border-radius:5px; padding:5px 10px; font-size:11px; cursor:pointer; }
 .preset-btn:hover { background:var(--selbg); }
+.preset-group { display:flex; gap:4px; flex-wrap:wrap; }
+.preset-btn.on { background:var(--selbg); color:#fff; border-color:var(--sel); font-weight:650; }
 .head-control label { white-space:nowrap; }
 .head-control select { width:100%; max-width:100%; padding:2px 1px; font-size:10px; cursor:pointer; }
 .arrow { display:inline-block; width:9px; margin-left:2px; color:var(--accent); font-size:9px; }
@@ -599,7 +601,11 @@ __CONCEPT__
   <button id="conceptClear" class="concept-clear" style="display:none">概念：<b id="conceptName"></b> ×</button>
   <div class="pager" id="pagerTop"></div>
   <div class="count" id="count"></div>
-  <button type="button" id="presetBtn" class="preset-btn" title="2026-12-01 回测口径一键切换：搏涨停（默认）↔ 票多稳（备份）">口径：搏涨停</button>
+  <div class="preset-group" role="group" aria-label="口径预设">
+    <button type="button" class="preset-btn on" data-preset="safe" title="默认口径（回测最优）：获利≥40% + 连涨≥3天 + 连流≥1天 + 股价&lt;4元 —— 次日上涨 45.61%、涨停 5.26%（2.2x）、平均收益 +0.105%、跌超5% 5.8%，五项指标全部不劣于基线">口径：稳健</button>
+    <button type="button" class="preset-btn" data-preset="many" title="票多口径：获利≥50% + 连涨≥1天 + 连流≥1天 + 股价&lt;5元 —— 次日涨停 4.42%（1.9x）、日均 1.64 只、35% 交易日有票">口径：票多</button>
+    <button type="button" class="preset-btn" data-preset="risk" title="搏涨停口径：获利≥80% + 连流≥2天 + 距5日线&gt;+5% —— 次日涨停 11.88%（5x），但跌超5% 22.8%、日均 0.21 只">口径：搏涨停</button>
+  </div>
   <div class="selection-stats" id="selectionStats" role="status" aria-live="polite"></div>
 </div>
 <div class="table-wrap">
@@ -634,26 +640,45 @@ __CONCEPT__
 const DATA = JSON.parse(document.getElementById('payload').textContent);
 const stocks = DATA.stocks;
 const PAGE_SIZE = DATA.page_size;
-// 默认筛选 = 2026-12-01 回测最优（口径：搏次日涨停率）
-//   获利≥80% + 连涨≥1 + 连流≥2 + 乖离>+5%  →  次日涨停率 11.88%（基线 2.36%，5x）
-//   实测：训练 13.21%（53）/ 测试 10.42%（48）双段成立
-//   ⚠ 高波动：平均收益 −1.156%、p10 −7.81%、跌超5% 占 22.8%（基线 6.06%）——是彩票票不是安全票
-//   备份口径（票多、风险低）：获利≥80 + 连涨≥1 + 连流≥2（无乖离）→ 涨停 5.90%，日均 4 只
-const DEFAULT_FILTER = { win:'80', ranges:{ dev:'5:inf', consecProfit:'', consecInflow:'ci:2' } };
-// 备份口径：票多、风险低（涨停 5.90%、日均 4 只、跌超5% 11.5%）
-const SAFE_FILTER   = { win:'80', ranges:{ dev:'all',  consecProfit:'', consecInflow:'ci:2' } };
-let PRESET = 'risk';
+// ===== 口径预设（2026-12-01 回测选型；报告 D:/ai/xgrs/reports/默认筛选候选选型.md）=====
+// 样本：主板+非首板+价<8元+市值<200亿，17,855 条 / 483 个交易日（20241128~20261126）
+// 基线：次日上涨率 44.18% ｜ 次日涨停率 2.36% ｜ 平均收益 −0.258% ｜ p10 −3.91% ｜ 跌超5% 6.06%
+//
+// ▸ 稳健（默认）：获利≥40% + 连涨≥3天 + 连流≥1天 + 股价<4元
+//   上涨 45.61%（>基线）｜涨停 5.26%（2.2x）｜平均收益 +0.105%（>基线）｜p10 −3.95%（≈基线）｜跌超5% 5.8%（<基线）
+//   唯一五项指标全部不劣于基线的组合；n=171，训练 3.92% / 测试 7.25% 双段成立
+//   ⚠ 信号稀：2 年 171 次，日均 0.35 只，75% 的交易日无信号
+//
+// ▸ 票多：获利≥50% + 连涨≥1天 + 连流≥1天 + 股价<5元
+//   涨停 4.42%（1.9x）｜跌超5% 8.6%｜日均 1.64 只，35% 无信号
+//   ⚠ 上涨率 37.29%、平均收益 −0.509% 均劣于基线
+//
+// ▸ 搏涨停：获利≥80% + 连流≥2天 + 距5日线>+5%
+//   涨停 11.88%（5.0x）；训练 13.21% / 测试 10.42% 双段成立
+//   ⚠ 高波动：平均收益 −1.156%、p10 −7.81%、跌超5% 22.8%（基线 3.8 倍）；日均 0.21 只，83% 无信号
+const PRESETS = {
+  safe: { win:'40', ranges:{ price:'0:4', dev:'all',  consecProfit:'cp:3', consecInflow:'ci:1' } },
+  many: { win:'50', ranges:{ price:'0:5', dev:'all',  consecProfit:'cp:1', consecInflow:'ci:1' } },
+  risk: { win:'80', ranges:{ price:'all', dev:'5:inf', consecProfit:'',    consecInflow:'ci:2' } },
+};
+const DEFAULT_FILTER = PRESETS.safe;
+let PRESET = 'safe';
 function applyPreset(p) {
-  const f = p === 'risk' ? DEFAULT_FILTER : SAFE_FILTER;
+  const f = PRESETS[p];
+  if (!f) return;
   state.win = f.win;
   state.ranges = { ...f.ranges };
   state.page = 1;
-  $('presetBtn').textContent = p === 'risk' ? '口径：搏涨停' : '口径：票多稳';
+  PRESET = p;
+  document.querySelectorAll('.preset-btn').forEach(b => b.classList.toggle('on', b.dataset.preset === p));
   render();
 }
-$('presetBtn').addEventListener('click', () => applyPreset(PRESET === 'risk' ? 'safe' : 'risk'));
 const state = { q:'', win:DEFAULT_FILTER.win, concept:'', sort:'flow_6d', dir:-1, page:1,
                 ranges:{ ...DEFAULT_FILTER.ranges } };
+document.querySelectorAll('.preset-btn').forEach(b => {
+  b.classList.toggle('on', b.dataset.preset === PRESET);
+  b.addEventListener('click', () => applyPreset(b.dataset.preset));
+});
 const $ = id => document.getElementById(id);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const n0 = n => n == null ? '—' : Number(n).toLocaleString('zh-CN', {maximumFractionDigits:0});
@@ -951,7 +976,11 @@ document.querySelectorAll('.metric-toggle').forEach(btn => btn.addEventListener(
   if (activeMetric === btn && !metricMenu.hidden) { closeMetricMenu(); return; }
   closeMarketMenu(); closeFacetMenu(); closeMetricMenu();
   activeMetric = btn;
-  const key = btn.dataset.metric, range = state.ranges[key] || 'all';
+  const key = btn.dataset.metric;
+  // 连流/连涨走专用 state 键（consecInflow / consecProfit），否则菜单读不到当前档、也永远显示不出 ✓
+  const range = (key === 'flow_6d' ? state.ranges.consecInflow
+              : key === 'profit_6d' ? state.ranges.consecProfit
+              : state.ranges[key]) || 'all';
   const title = key.includes('profit') ? '获利比例' : '流入占比';
   const i = Number(key.match(/[0-9]+$/)?.[0]);
   const rangeText = range === 'all' ? '全部' : range === 'cont' ? '持续'
@@ -977,8 +1006,11 @@ metricMenu.addEventListener('click', e => {
   const key = activeMetric.dataset.metric, action = item.dataset.action;
   if (action === 'asc' || action === 'desc') { closeMetricMenu(); chooseSort(key, action === 'asc' ? 1 : -1); }
   // 链式连续天数走专用 state 键（不能塞 ranges[key]，否则会被逐日列的 cont/区间逻辑误判）
-  else if (action.startsWith('ci:')) { state.ranges.consecInflow = action === 'ci:1' ? '' : action; state.page = 1; closeMetricMenu(); render(); }
-  else if (action.startsWith('cp:')) { state.ranges.consecProfit = action === 'cp:1' ? '' : action; state.page = 1; closeMetricMenu(); render(); }
+  // ci:1 / cp:1 也是真过滤（实测 367 只票里 246 只连流=0、25 只连涨=0），关闭请用「全部」按钮
+  else if (action.startsWith('ci:')) { state.ranges.consecInflow = action; state.page = 1; closeMetricMenu(); render(); }
+  else if (action.startsWith('cp:')) { state.ranges.consecProfit = action; state.page = 1; closeMetricMenu(); render(); }
+  else if (action === 'all' && key === 'flow_6d') { state.ranges.consecInflow = 'all'; state.ranges.flow_6d = 'all'; state.page = 1; closeMetricMenu(); render(); }
+  else if (action === 'all' && key === 'profit_6d') { state.ranges.consecProfit = 'all'; state.ranges.profit_6d = 'all'; state.page = 1; closeMetricMenu(); render(); }
   else { state.ranges[key] = action; state.page = 1; closeMetricMenu(); render(); }
 });
 document.addEventListener('click', e => { if (!metricMenu.hidden && !metricMenu.contains(e.target) && !e.target.closest('.metric-toggle')) closeMetricMenu(); });
@@ -987,9 +1019,9 @@ const facetMenu = $('facetMenu');
 let activeFacet = null;
 function closeFacetMenu() { facetMenu.hidden=true; if (activeFacet) activeFacet.setAttribute('aria-expanded','false'); activeFacet=null; }
 const facetOptions = {
- price: [['all','全部价格'], ...Array.from({length:8},(_,i)=>[`${i}:${i+1}`,`${i}–${i+1}元`])],
+ price: [['all','全部价格'],['0:4','0–4元'],['0:5','0–5元'], ...Array.from({length:8},(_,i)=>[`${i}:${i+1}`,`${i}–${i+1}元`])],
  dev_abs: [['all','全部距离'],['5:inf','高于+5%'],['-5:5','±5%'],['-10:10','±10%'],['-20:20','±20%'],['-30:30','±30%'],['-inf:-10','低于-10%'],['10:inf','高于+10%']],
- winner: [['all','全部获利'], ...[50,60,70,80,90].map(n=>[String(n),`≥${n}%`]),
+ winner: [['all','全部获利'], ...[40,50,60,70,80,90].map(n=>[String(n),`≥${n}%`]),
          ['cp:1','连涨≥1天'],['cp:2','连涨≥2天'],['cp:3','连涨≥3天'],['cp:4','连涨≥4天'],['cp:5','连涨≥5天']],
  conc: [['all','全部状态'],['narrow:high','收窄·高度集中'],['narrow:mid','收窄·较集中'],['narrow:wide','收窄·分散'],['wide:high','发散·高度集中'],['wide:mid','发散·较集中'],['wide:wide','发散·分散']]
 };
